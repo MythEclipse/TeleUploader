@@ -95,10 +95,10 @@ function OrgLayout(): React.JSX.Element {
 
   return (
     <>
-      <header className="border-b border-border bg-surface-muted/40">
+      <header className="border-b border-hairline bg-panel-inset/60">
         <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">{orgName}</h1>
-          <p className="mt-0.5 text-[0.8125rem] text-muted-foreground">
+          <h1 className="text-xl font-semibold tracking-tight text-ink">{orgName}</h1>
+          <p className="mt-0.5 text-[0.8125rem] text-ink-soft">
             Buckets, files and S3 credentials for this workspace.
           </p>
         </div>

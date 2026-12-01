@@ -1,11 +1,53 @@
-/** The object browser: the app's main working surface. */
+/**
+ * The object browser: the app's main working surface.
+ *
+ * ## What changed and why
+ *
+ * The three hand-rolled controls in the toolbar are gone. A `<label>` wrapping a
+ * hidden `<input type="file">` cannot be opened by a keyboard user without
+ * focus gymnastics, and a native `<select>` cannot show a bucket's object count
+ * in the closed state. So:
+ *
+ *   - picking files is ui-sdk's `FileInput`, which owns the hidden input, the
+ *     drop target, the paste target and the announcement of what was accepted;
+ *   - switching buckets is ui-sdk's `Select`, which owns the popup, typeahead
+ *     and `aria-activedescendant` contract.
+ *
+ * ## The filter field is not a FileInput
+ *
+ * It stays a plain input because it is a text field, not a file picker. It
+ * keeps the 300 ms debounce: every keystroke would otherwise be a navigation
+ * and therefore a query.
+ *
+ * ## Uploads are still sequential
+ *
+ * `uploadObject` runs one file at a time, in order, and stops at the first
+ * failure. That is deliberate — the notice after it says "files before it were
+ * stored", which is only true if they ran in order. Making it parallel would
+ * make that sentence a lie and would also multiply the peak memory of a large
+ * drop.
+ */
 
 import { Debouncer } from '@tanstack/pacer';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
+import {
+  createFileInputController,
+  FileInput,
+  FileInputDropzone,
+  FileInputTrigger,
+} from '@ui-sdk/react/file-input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@ui-sdk/react/select';
 import { CloudUpload, FolderOpen, Search, Upload, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/primitive';
 import { api } from './api';
 import { ApiError, uploadObject } from './client';
@@ -54,6 +96,17 @@ const browserStore = new Store<BrowserUiState>(INITIAL_UI);
 const patchUi = (change: Partial<BrowserUiState>): void => {
   browserStore.setState((state) => ({ ...state, ...change }));
 };
+
+/**
+ * One controller per picker, at module scope.
+ *
+ * `createFileInputController()` is a plain object, not a hook, so it cannot be
+ * created with `useState`/`useRef` — which this repo forbids anyway. Both
+ * pickers call `clear()` as soon as they hand their files to the uploader, so
+ * the controller never holds a stale selection across a remount.
+ */
+const toolbarPicker = createFileInputController();
+const dropzonePicker = createFileInputController();
 
 export const describeApiError = (error: unknown): string => {
   if (error instanceof ApiError) {
@@ -218,11 +271,20 @@ export function FileBrowser({
       ),
       notice:
         failed === null
-          ? { kind: 'ok', text: `Uploaded ${files.length} file(s) to "${bucket}".` }
+          ? {
+              kind: 'ok',
+              text: `Uploaded ${files.length} ${files.length === 1 ? 'file' : 'files'} to "${bucket}".`,
+            }
           : { kind: 'error', text: `Upload of "${failed}" failed; files before it were stored.` },
     });
 
     await invalidateAfterWrite();
+  };
+
+  const accept = (files: readonly File[]): void => {
+    toolbarPicker.clear();
+    dropzonePicker.clear();
+    void uploadFiles(files);
   };
 
   const objects = listing.data?.objects ?? [];
@@ -230,37 +292,36 @@ export function FileBrowser({
 
   const mayBeTruncated = objects.length + prefixes.length >= MAX_KEYS;
   const hasRows = objects.length > 0 || prefixes.length > 0;
-  const otherBuckets = buckets.filter((candidate) => candidate.name !== bucket);
 
   return (
-    <section aria-label={`Files in ${bucket}`}>
+    <section aria-labelledby="files-heading">
+      <h2 id="files-heading" className="sr-only">
+        Files in {bucket}
+      </h2>
+
       {notice ? <NoticeBanner notice={notice} onDismiss={() => patchUi({ notice: null })} /> : null}
 
       {listing.isError ? (
-        <div
-          className="mb-4 flex items-start gap-2.5 rounded-lg border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[0.8125rem] text-danger"
-          role="alert"
-        >
+        <p className="callout callout--danger mb-4" role="alert">
           {describeApiError(listing.error)}
-        </div>
+        </p>
       ) : null}
 
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        <label className="relative flex-1 basis-56">
-          <span className="sr-only">Filter prefix</span>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-56">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-subtle-foreground"
+            className="pointer-events-none absolute left-2.5 top-1/2 z-1 size-4 -translate-y-1/2 text-ink-faint"
             aria-hidden="true"
           />
-          <input
+          <Input
             type="text"
-            value={prefix}
+            defaultValue={prefix}
             spellCheck={false}
             autoComplete="off"
             placeholder="Filter by prefix, e.g. images/2026/"
             aria-label="Filter by object key prefix"
-            onChange={(event) => navigateDebounced.maybeExecute(asPrefix(event.target.value))}
-            className="h-9 w-full rounded-lg border border-border-strong bg-surface pl-9 pr-8 text-sm text-foreground placeholder:text-subtle-foreground transition-[border-color,box-shadow] focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
+            onValueChange={(next) => navigateDebounced.maybeExecute(asPrefix(next))}
+            className="pl-8.5"
           />
           {prefix ? (
             <button
@@ -270,55 +331,66 @@ export function FileBrowser({
                 navigateDebounced.cancel();
                 onNavigate({ prefix: '' });
               }}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              className="absolute right-1.5 top-1/2 z-1 -translate-y-1/2 rounded p-1 text-ink-faint transition-colors hover:bg-panel-hover hover:text-ink"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
           ) : null}
-        </label>
+        </div>
 
-        {otherBuckets.length > 0 ? (
-          <label className="shrink-0">
-            <span className="sr-only">Switch bucket</span>
-            <select
-              value=""
-              aria-label="Switch bucket"
-              onChange={(event) => {
-                const name = event.target.value;
-                if (!name) return;
-                navigateDebounced.cancel();
-                onNavigate({ bucket: name, prefix: '' });
-              }}
-              className="h-9 rounded-lg border border-border-strong bg-surface px-3 text-sm text-foreground transition-[border-color,box-shadow] focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
-            >
-              <option value="">Switch bucket…</option>
-              {otherBuckets.map((candidate) => (
-                <option key={candidate.id} value={candidate.name}>
-                  {candidate.name} ({candidate.objectCount})
-                </option>
+        {/*
+          A bucket selector, not a "switch to another bucket" menu. Listing only
+          the OTHER buckets meant the closed control showed a placeholder, so the
+          page never said which bucket the listing below belonged to — the one
+          thing a file browser has to state. It now shows the current bucket and
+          offers all of them, including this one.
+        */}
+        {buckets.length > 0 ? (
+          <Select
+            value={bucket}
+            items={buckets.map((candidate) => ({
+              value: candidate.name,
+              label: `${candidate.name} (${candidate.objectCount})`,
+            }))}
+            onValueChange={(next) => {
+              if (!next || next === bucket) return;
+              navigateDebounced.cancel();
+              onNavigate({ bucket: next, prefix: '' });
+            }}
+          >
+            <SelectTrigger aria-label="Bucket" className="w-52">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="popup-surface">
+              {buckets.map((candidate) => (
+                <SelectItem key={candidate.id} value={candidate.name} className="popup-item">
+                  {candidate.name}
+                  <span className="ml-auto pl-3 text-xs text-ink-faint tabular">
+                    {candidate.objectCount}
+                  </span>
+                </SelectItem>
               ))}
-            </select>
-          </label>
+            </SelectContent>
+          </Select>
         ) : null}
 
         {canWrite ? (
-          <label className="shrink-0">
-            <span className="sr-only">Upload files</span>
-            <span className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-surface px-3.5 text-sm font-medium text-foreground shadow-card transition-colors hover:bg-surface-hover">
-              <Upload className="size-4" aria-hidden="true" />
-              Upload
-            </span>
-            <input
-              type="file"
-              multiple
-              className="sr-only"
-              onChange={(event) => {
-                const picked = event.target.files ? Array.from(event.target.files) : [];
-                if (picked.length > 0) void uploadFiles(picked);
-                event.target.value = '';
-              }}
-            />
-          </label>
+          <FileInput
+            multiple
+            controller={toolbarPicker}
+            /*
+              `w-auto`, because web.css gives the file-input root
+              `width: 100%; max-width: 24rem`. That is right for a drop zone
+              stacked in a form and wrong here: the root wraps nothing but the
+              trigger, so the Upload button stretched to 384px of empty blue.
+            */
+            className="w-auto"
+            onValueChange={(_value, details) => {
+              if (details.added.length > 0) accept(details.added);
+            }}
+          >
+            <FileInputTrigger render={<Button icon={<Upload />} />}>Upload</FileInputTrigger>
+          </FileInput>
         ) : null}
       </div>
 
@@ -332,33 +404,30 @@ export function FileBrowser({
       />
 
       {mayBeTruncated ? (
-        <div className="mb-4 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-[0.8125rem] text-warning">
-          Showing the first {MAX_KEYS} entries of <strong>{bucket}</strong>
-          {prefix ? ` under ${prefix}` : ''}. The API offers no usable continuation token, so
-          entries beyond this page are not reachable from here.
+        <div className="callout callout--warning mb-4">
+          <span>
+            Showing the first {MAX_KEYS} entries of <strong>{bucket}</strong>
+            {prefix ? ` under ${prefix}` : ''}. The API offers no usable continuation token, so
+            entries beyond this page are not reachable from here.
+          </span>
         </div>
       ) : null}
 
-      {listing.isPending && !hasRows ? (
-        <div className="space-y-2 rounded-xl border border-border bg-surface p-3">
-          {[0, 1, 2, 3].map((row) => (
-            <div key={row} className="flex items-center gap-3 px-1 py-2">
-              <div className="size-8 animate-pulse rounded-lg bg-surface-hover" />
-              <div className="h-3 w-1/3 animate-pulse rounded bg-surface-hover" />
-              <div className="ml-auto h-3 w-16 animate-pulse rounded bg-surface-hover" />
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {listing.isPending && !hasRows ? <ListingSkeleton /> : null}
 
       {!hasRows && !listing.isPending ? (
-        <div className="rounded-xl border border-border bg-surface shadow-card">
+        <div className="panel">
           <EmptyState
             icon={<FolderOpen className="size-5" />}
             title={prefix ? 'This folder is empty' : 'This bucket is empty'}
+            /*
+              Says where the drop target actually is. "Drop files anywhere on
+              this panel" was a promise the FileInput does not keep: it accepts a
+              drop on the dropzone at the bottom of the listing, not on this card.
+            */
             description={
               canWrite
-                ? 'Drop files anywhere on this panel to upload them.'
+                ? 'Use the drop area below, or the Upload button above, to add files.'
                 : 'No objects here yet. Uploads require a writable session.'
             }
           />
@@ -384,7 +453,32 @@ export function FileBrowser({
         />
       ) : null}
 
-      {canWrite ? <DropZone prefix={prefix} onFiles={(files) => void uploadFiles(files)} /> : null}
+      {canWrite ? (
+        <FileInput
+          multiple
+          controller={dropzonePicker}
+          /*
+            Full width, overriding web.css's `width: 100%; max-width: 24rem`.
+            24rem is the right measure for a picker stacked in a form; at the
+            bottom of a full-width listing it left a 384px box floating in the
+            left margin, reading as a stray element rather than the page's drop
+            target.
+          */
+          className="mt-4 w-full max-w-none"
+          onValueChange={(_value, details) => {
+            if (details.added.length > 0) accept(details.added);
+          }}
+        >
+          <FileInputDropzone className="dropzone">
+            <CloudUpload className="mb-1.5 size-6" aria-hidden="true" />
+            <span className="text-[0.8125rem] font-medium text-ink">Drop files to upload</span>
+            <span className="text-xs text-ink-soft">
+              or <FileInputTrigger>browse</FileInputTrigger>
+              {prefix ? ` — saved under ${prefix}` : ''}
+            </span>
+          </FileInputDropzone>
+        </FileInput>
+      ) : null}
 
       <UploadPanel slots={uploads} onDismiss={() => patchUi({ uploads: [] })} />
 
@@ -397,14 +491,13 @@ export function FileBrowser({
           onCancel={() => patchUi({ confirming: null })}
           onConfirm={() => deleteMutation.mutate(confirming)}
         >
-          <p className="text-foreground">
+          <p className="text-ink">
             Delete <strong className="font-semibold">{confirming.key}</strong>?
           </p>
-          <p className="mt-2 text-[0.8125rem] text-muted-foreground">
-            The API returns{' '}
-            <code className="rounded bg-surface-muted px-1.5 py-0.5">{'{"success":true}'}</code>{' '}
-            whether or not anything was removed, so this dialog reports success only after
-            re-listing the prefix and confirming the key is gone.
+          <p className="mt-2 text-[0.8125rem] text-ink-soft">
+            The API returns <code className="code-chip">{'{"success":true}'}</code> whether or not
+            anything was removed, so this dialog reports success only after re-listing the prefix
+            and confirming the key is gone.
           </p>
         </ConfirmDialog>
       ) : null}
@@ -422,55 +515,18 @@ const downloadUrlOf = (bucket: string, key: string, orgSlug: string): string => 
   return url.toString();
 };
 
-const draggingStore = new Store(false);
-
-function DropZone({
-  onFiles,
-  prefix,
-}: {
-  onFiles: (files: readonly File[]) => void;
-  prefix: string;
-}): React.JSX.Element {
-  const dragging = useSelector(draggingStore, (value) => value);
-
+/** The shape of the table, so the panel does not jump when rows arrive. */
+function ListingSkeleton(): React.JSX.Element {
   return (
-    <label
-      className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
-        dragging
-          ? 'border-primary bg-primary-soft'
-          : 'border-border-strong bg-surface/50 hover:border-primary/60 hover:bg-surface-hover/50'
-      }`}
-      onDragOver={(event) => {
-        event.preventDefault();
-        draggingStore.setState(() => true);
-      }}
-      onDragLeave={() => draggingStore.setState(() => false)}
-      onDrop={(event) => {
-        event.preventDefault();
-        draggingStore.setState(() => false);
-        const dropped = Array.from(event.dataTransfer.files);
-        if (dropped.length > 0) onFiles(dropped);
-      }}
-    >
-      <CloudUpload
-        className={`mb-2 size-6 ${dragging ? 'text-primary' : 'text-subtle-foreground'}`}
-        aria-hidden="true"
-      />
-      <span className="text-[0.8125rem] font-medium text-foreground">Drop files to upload</span>
-      <span className="mt-0.5 text-xs text-muted-foreground">
-        or click to browse{prefix ? ` — saved under ${prefix}` : ''}
-      </span>
-      <input
-        type="file"
-        multiple
-        className="sr-only"
-        onChange={(event) => {
-          const picked = event.target.files ? Array.from(event.target.files) : [];
-          if (picked.length > 0) onFiles(picked);
-          event.target.value = '';
-        }}
-      />
-    </label>
+    <div className="panel space-y-2 p-3" aria-hidden="true">
+      {[0, 1, 2, 3].map((row) => (
+        <div key={row} className="flex items-center gap-3 px-1 py-2">
+          <div className="skeleton size-8 rounded-lg" />
+          <div className="skeleton h-3 w-1/3" />
+          <div className="skeleton ml-auto h-3 w-16" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -484,18 +540,14 @@ function UploadPanel({
   if (slots.length === 0) return null;
 
   return (
-    <section
-      className="mt-4 overflow-hidden rounded-xl border border-border bg-surface shadow-card"
-      aria-live="polite"
-      aria-label="Upload progress"
-    >
-      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">Uploading</h3>
+    <section className="panel mt-4 overflow-hidden" aria-live="polite" aria-label="Upload progress">
+      <div className="panel-head">
+        <h3 className="panel-title">Uploading</h3>
         <Button variant="ghost" size="sm" onClick={onDismiss}>
           Dismiss
         </Button>
       </div>
-      <ul className="divide-y divide-border">
+      <ul className="divide-y divide-hairline">
         {slots.map((slot) => {
           const pct =
             slot.total > 0 ? Math.min(100, Math.round((slot.loaded / slot.total) * 100)) : 0;
@@ -508,23 +560,23 @@ function UploadPanel({
                   ? 'Failed'
                   : `${pct}%`;
           const tone =
-            slot.phase === 'failed' ? 'danger' : slot.phase === 'done' ? 'success' : 'primary';
+            slot.phase === 'failed' ? 'danger' : slot.phase === 'done' ? 'success' : 'brand';
 
           return (
             <li key={slot.id} className="px-4 py-2.5">
               <div className="mb-1.5 flex items-center gap-3">
-                <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-foreground">
+                <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-ink">
                   {slot.name}
                 </span>
                 <span
                   className={`shrink-0 text-xs tabular ${
-                    slot.phase === 'failed' ? 'text-danger' : 'text-muted-foreground'
+                    slot.phase === 'failed' ? 'text-danger' : 'text-ink-soft'
                   }`}
                 >
                   {label}
                 </span>
               </div>
-              <Progress value={pct} tone={tone} />
+              <Progress value={pct} label={`${slot.name}: ${label}`} tone={tone} hideLabel />
               {slot.error ? <p className="mt-1.5 text-xs text-danger">{slot.error}</p> : null}
             </li>
           );

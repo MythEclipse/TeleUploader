@@ -1,4 +1,13 @@
-/** The shared chrome: a sticky top bar with navigation, theme and account controls. */
+/**
+ * The shared chrome: a sticky top bar with navigation, theme and account
+ * controls.
+ *
+ * ## Why the header is translucent
+ *
+ * It sits over a page that scrolls, and an opaque bar would cut the content off
+ * with a hard edge. The blur plus a 2px backdrop keeps the text legible without
+ * a full-width shadow, which at this width reads as a divider nobody asked for.
+ */
 
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { Cloud, Files, LayoutDashboard } from 'lucide-react';
@@ -7,26 +16,30 @@ import { useActiveOrganization } from '../auth-store';
 import { AuthControls } from './AuthControls';
 import { OrgSwitcher } from './OrgSwitcher';
 
-const isCurrent = (pathname: string, to: string): boolean =>
-  to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`);
-
-const NAV_ITEM =
-  'inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[0.8125rem] font-medium transition-colors';
-
 export const AppShell = (): React.JSX.Element => {
   const activeOrg = useActiveOrganization();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const dashboardHref = activeOrg ? `/${activeOrg.slug}/dashboard` : null;
 
+  /*
+   * The app has exactly two destinations: the file browser and the dashboard.
+   * Matching each link against its own href left BOTH unmarked on
+   * `/<org>/<bucket>` — the file browser lives on a different URL shape from the
+   * `Files` link's `/`. So the split is by destination, not by prefix: the
+   * dashboard is current when the path is a dashboard, and files is current
+   * otherwise.
+   */
+  const onDashboard = pathname.endsWith('/dashboard');
+
   return (
-    <div className="flex min-h-dvh flex-col bg-background">
-      <header className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
+    <div className="flex min-h-dvh flex-col bg-canvas">
+      <header className="sticky top-0 z-50 border-b border-hairline bg-canvas/80 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:px-6">
           <Link
             to="/"
-            className="mr-1 flex items-center gap-2 rounded-lg font-semibold tracking-tight text-foreground transition-opacity hover:opacity-80"
+            className="mr-1 flex items-center gap-2 rounded-lg font-semibold tracking-tight text-ink no-underline transition-opacity hover:opacity-80"
           >
-            <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-card">
+            <span className="flex size-7 items-center justify-center rounded-lg bg-brand text-brand-ink shadow-panel">
               <Cloud className="size-4" aria-hidden="true" />
             </span>
             <span className="text-[0.9375rem]">TeleUploader</span>
@@ -35,27 +48,21 @@ export const AppShell = (): React.JSX.Element => {
           <nav aria-label="Primary" className="flex items-center gap-0.5">
             <Link
               to="/"
-              aria-current={isCurrent(pathname, '/') ? 'page' : undefined}
-              className={`${NAV_ITEM} ${
-                isCurrent(pathname, '/')
-                  ? 'bg-surface-muted text-foreground'
-                  : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground'
-              }`}
+              aria-current={onDashboard ? undefined : 'page'}
+              data-current={onDashboard ? undefined : ''}
+              className="nav-link"
             >
-              <Files className="size-3.5" aria-hidden="true" />
+              <Files aria-hidden="true" />
               Files
             </Link>
             {dashboardHref ? (
               <Link
                 to={dashboardHref}
-                aria-current={isCurrent(pathname, dashboardHref) ? 'page' : undefined}
-                className={`${NAV_ITEM} ${
-                  isCurrent(pathname, dashboardHref)
-                    ? 'bg-surface-muted text-foreground'
-                    : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground'
-                }`}
+                aria-current={onDashboard ? 'page' : undefined}
+                data-current={onDashboard ? '' : undefined}
+                className="nav-link"
               >
-                <LayoutDashboard className="size-3.5" aria-hidden="true" />
+                <LayoutDashboard aria-hidden="true" />
                 Dashboard
               </Link>
             ) : null}

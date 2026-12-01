@@ -1,122 +1,187 @@
+@layer ui-sdk;
+
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "@ui-sdk/core/web.css" layer(components);
 
-/* Dark mode is driven by next-themes (`attribute="class"`), not by the media query. */
+/* Dark mode is driven by the `.dark` class that `lib/theme.ts` and the
+   pre-paint script in index.html set, not by the media query. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
    Design tokens
    ─────────────────────────────────────────────────────────────────────────
-   Every colour in the UI resolves through a semantic token declared here, so
-   the light/dark pair is defined once and no component hardcodes a hex value.
-   Values are OKLCH: perceptually even lightness, so the dark theme is a real
-   counterpart of the light one instead of an inverted approximation.
+   Two vocabularies live here and they are deliberately kept in step:
+
+     --canvas / --panel / --ink …   the app's own surfaces and text
+     --ui-*                         what @ui-sdk components read
+
+   The `--ui-*` block is a MAPPING, not a second palette. A colour is chosen
+   once, in the app vocabulary, and handed to the component layer by
+   reference, so a button cannot drift from the panel it sits on.
+
+   Values are OKLCH. Lightness is therefore comparable across hues, which is
+   what lets the light and dark themes be designed as counterparts rather than
+   as an inversion of one another.
    ───────────────────────────────────────────────────────────────────────── */
 
 :root {
-  --radius: 0.75rem;
+  --canvas: oklch(0.9855 0.0015 265);
+  --panel: oklch(1 0 0);
+  --panel-inset: oklch(0.968 0.003 265);
+  --panel-hover: oklch(0.956 0.005 265);
 
-  --background: oklch(0.984 0.003 265);
-  --foreground: oklch(0.21 0.02 265);
+  --hairline: oklch(0.905 0.006 265);
+  --hairline-strong: oklch(0.845 0.01 265);
 
-  --surface: oklch(1 0 0);
-  --surface-muted: oklch(0.966 0.005 265);
-  --surface-hover: oklch(0.955 0.007 265);
+  --ink: oklch(0.205 0.015 265);
+  --ink-soft: oklch(0.5 0.015 265);
+  /* 0.545, not the 0.62 this started at: 0.62 measured 3.6:1 on a panel and
+     3.5:1 on the canvas, and this token carries real text (hints, timestamps,
+     the "never" in the credentials table), not just decoration. 0.545 clears
+     4.5:1 on panel, canvas and panel-inset while staying visibly lighter than
+     --ink-soft. */
+  --ink-faint: oklch(0.545 0.012 265);
 
-  --border: oklch(0.906 0.008 265);
-  --border-strong: oklch(0.845 0.012 265);
+  --brand: oklch(0.49 0.19 268);
+  --brand-hover: oklch(0.435 0.19 268);
+  --brand-ink: oklch(0.99 0 0);
+  --brand-soft: oklch(0.955 0.025 268);
 
-  --muted-foreground: oklch(0.53 0.02 265);
-  --subtle-foreground: oklch(0.65 0.018 265);
+  --danger: oklch(0.535 0.2 26);
+  --danger-hover: oklch(0.48 0.2 26);
+  --danger-ink: oklch(0.99 0 0);
+  --danger-soft: oklch(0.962 0.028 26);
 
-  --primary: oklch(0.54 0.19 275);
-  --primary-hover: oklch(0.48 0.2 275);
-  --primary-foreground: oklch(0.99 0 0);
-  --primary-soft: oklch(0.95 0.03 275);
+  --success: oklch(0.52 0.13 155);
+  --success-soft: oklch(0.955 0.04 155);
 
-  --danger: oklch(0.56 0.21 25);
-  --danger-hover: oklch(0.5 0.22 25);
-  --danger-foreground: oklch(0.99 0 0);
-  --danger-soft: oklch(0.96 0.03 25);
+  --warning: oklch(0.55 0.13 70);
+  --warning-soft: oklch(0.965 0.05 85);
 
-  --success: oklch(0.58 0.15 155);
-  --success-soft: oklch(0.96 0.04 155);
+  /* The 3:1 edge every control draws. --hairline is decoration; this is not. */
+  --control-line: oklch(0.63 0.02 265);
 
-  --warning: oklch(0.68 0.15 75);
-  --warning-soft: oklch(0.97 0.05 85);
-
-  --ring: oklch(0.54 0.19 275 / 40%);
-  --shadow-color: 265 25% 20%;
-}
-
-.dark {
-  --background: oklch(0.161 0.014 265);
-  --foreground: oklch(0.958 0.005 260);
-
-  --surface: oklch(0.208 0.016 265);
-  --surface-muted: oklch(0.243 0.018 265);
-  --surface-hover: oklch(0.268 0.02 265);
-
-  --border: oklch(0.302 0.02 265);
-  --border-strong: oklch(0.372 0.022 265);
-
-  --muted-foreground: oklch(0.685 0.018 262);
-  --subtle-foreground: oklch(0.565 0.018 262);
-
-  --primary: oklch(0.68 0.16 277);
-  --primary-hover: oklch(0.74 0.15 277);
-  --primary-foreground: oklch(0.17 0.025 265);
-  --primary-soft: oklch(0.28 0.05 275);
-
-  --danger: oklch(0.65 0.19 25);
-  --danger-hover: oklch(0.71 0.18 25);
-  --danger-foreground: oklch(0.17 0.02 25);
-  --danger-soft: oklch(0.28 0.06 25);
-
-  --success: oklch(0.7 0.15 158);
-  --success-soft: oklch(0.27 0.05 158);
-
-  --warning: oklch(0.78 0.14 80);
-  --warning-soft: oklch(0.29 0.05 80);
-
-  --ring: oklch(0.68 0.16 277 / 45%);
-  --shadow-color: 265 40% 3%;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-surface: var(--surface);
-  --color-surface-muted: var(--surface-muted);
-  --color-surface-hover: var(--surface-hover);
-  --color-border: var(--border);
-  --color-border-strong: var(--border-strong);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-subtle-foreground: var(--subtle-foreground);
-  --color-primary: var(--primary);
-  --color-primary-hover: var(--primary-hover);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary-soft: var(--primary-soft);
-  --color-danger: var(--danger);
-  --color-danger-hover: var(--danger-hover);
-  --color-danger-foreground: var(--danger-foreground);
-  --color-danger-soft: var(--danger-soft);
-  --color-success: var(--success);
-  --color-success-soft: var(--success-soft);
-  --color-warning: var(--warning);
-  --color-warning-soft: var(--warning-soft);
-  --color-ring: var(--ring);
-
-  --radius-sm: calc(var(--radius) - 0.375rem);
-  --radius-md: calc(var(--radius) - 0.25rem);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 0.25rem);
+  --radius-panel: 0.75rem;
+  --radius-control: 0.5rem;
 
   --font-sans:
     "Inter var", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", sans-serif;
   --font-mono:
     ui-monospace, "SF Mono", "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  --shadow-panel: 0 1px 2px -1px oklch(0.2 0.02 265 / 0.1), 0 1px 3px oklch(0.2 0.02 265 / 0.05);
+  --shadow-float:
+    0 8px 16px -8px oklch(0.2 0.02 265 / 0.22), 0 24px 56px -16px oklch(0.2 0.02 265 / 0.28);
+
+  /* ── handed to @ui-sdk ───────────────────────────────────────────────── */
+  --ui-background: var(--panel);
+  --ui-foreground: var(--ink);
+  --ui-muted: var(--panel-inset);
+  --ui-muted-foreground: var(--ink-soft);
+  --ui-border: var(--hairline);
+  --ui-input: var(--control-line);
+  --ui-primary: var(--brand);
+  --ui-primary-foreground: var(--brand-ink);
+  --ui-destructive: var(--danger);
+  --ui-ring: oklch(0.55 0.19 268);
+  --ui-ring-border: var(--brand);
+  --ui-overlay: oklch(0.22 0.02 265 / 0.32);
+  --ui-shadow: var(--shadow-float);
+  --ui-radius: var(--radius-control);
+  --ui-spacing: 0.25rem;
+  --ui-font-size: 0.8125rem;
+  --ui-line-height: 1.5;
+  --ui-font-sans: var(--font-sans);
+  --ui-font-mono: var(--font-mono);
+}
+
+.dark {
+  --canvas: oklch(0.152 0.008 265);
+  --panel: oklch(0.192 0.01 265);
+  --panel-inset: oklch(0.228 0.012 265);
+  --panel-hover: oklch(0.252 0.014 265);
+
+  --hairline: oklch(0.285 0.012 265);
+  --hairline-strong: oklch(0.36 0.015 265);
+
+  --ink: oklch(0.955 0.004 265);
+  --ink-soft: oklch(0.715 0.012 265);
+  /* 0.64 rather than 0.6: 0.6 measured 4.3:1 on --panel-inset, where the
+     file-type icon tiles and the inline code chips put this text. */
+  --ink-faint: oklch(0.64 0.012 265);
+
+  --brand: oklch(0.72 0.15 272);
+  --brand-hover: oklch(0.78 0.14 272);
+  --brand-ink: oklch(0.16 0.02 268);
+  --brand-soft: oklch(0.29 0.055 270);
+
+  --danger: oklch(0.7 0.17 24);
+  --danger-hover: oklch(0.76 0.16 24);
+  --danger-ink: oklch(0.16 0.02 24);
+  --danger-soft: oklch(0.29 0.06 24);
+
+  --success: oklch(0.76 0.14 158);
+  --success-soft: oklch(0.27 0.05 158);
+
+  --warning: oklch(0.8 0.13 82);
+  --warning-soft: oklch(0.29 0.05 82);
+
+  --control-line: oklch(0.58 0.02 265);
+
+  --shadow-panel: 0 1px 2px -1px oklch(0 0 0 / 0.5), 0 1px 3px oklch(0 0 0 / 0.35);
+  --shadow-float: 0 8px 16px -8px oklch(0 0 0 / 0.6), 0 24px 56px -16px oklch(0 0 0 / 0.7);
+
+  --ui-ring: oklch(0.72 0.15 272);
+  --ui-overlay: oklch(0.04 0 0 / 0.62);
+  --ui-shadow: var(--shadow-float);
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-panel-inset: var(--panel-inset);
+  --color-panel-hover: var(--panel-hover);
+  --color-hairline: var(--hairline);
+  --color-hairline-strong: var(--hairline-strong);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-soft: var(--brand-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-control-line: var(--control-line);
+
+  /* Legacy aliases: the pre-rewrite class names still resolve, so a stray
+     `bg-surface` cannot silently render transparent. */
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-surface: var(--panel);
+  --color-surface-muted: var(--panel-inset);
+  --color-surface-hover: var(--panel-hover);
+  --color-border: var(--hairline);
+  --color-border-strong: var(--hairline-strong);
+  --color-muted-foreground: var(--ink-soft);
+  --color-subtle-foreground: var(--ink-faint);
+  --color-primary: var(--brand);
+  --color-primary-hover: var(--brand-hover);
+  --color-primary-foreground: var(--brand-ink);
+  --color-primary-soft: var(--brand-soft);
+  --color-danger-foreground: var(--danger-ink);
+  --color-ring: var(--ui-ring);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --radius-control: var(--radius-control);
+  --radius-panel: var(--radius-panel);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -124,14 +189,10 @@
    ───────────────────────────────────────────────────────────────────────── */
 
 @layer base {
-  *,
-  *::before,
-  *::after {
-    border-color: var(--border);
-  }
-
   html {
     -webkit-text-size-adjust: 100%;
+    /* Pinned per theme, not `light dark`: the palette below is chosen
+       explicitly, so native form controls must agree with it. */
     color-scheme: light;
   }
 
@@ -142,9 +203,11 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    background-color: var(--background);
-    color: var(--foreground);
+    background-color: var(--canvas);
+    color: var(--ink);
     font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.55;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -157,33 +220,21 @@
   }
 
   ::selection {
-    background-color: color-mix(in oklch, var(--primary) 28%, transparent);
-  }
-
-  :focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: 2px;
+    background-color: color-mix(in oklch, var(--brand) 26%, transparent);
   }
 
   h1,
   h2,
   h3,
   h4 {
-    letter-spacing: -0.014em;
+    letter-spacing: -0.015em;
     text-wrap: balance;
+    font-weight: 600;
   }
 
-  code,
-  kbd,
-  pre {
-    font-family: var(--font-mono);
-    font-size: 0.875em;
-  }
-
-  /* Scrollbars that follow the theme instead of the OS default. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-color: var(--hairline-strong) transparent;
   }
 
   ::-webkit-scrollbar {
@@ -196,14 +247,14 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background-color: var(--border-strong);
+    background-color: var(--hairline-strong);
     border: 3px solid transparent;
     background-clip: content-box;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background-color: var(--muted-foreground);
+    background-color: var(--ink-faint);
     background-clip: content-box;
   }
 
@@ -220,47 +271,745 @@
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
+   Components
+   ─────────────────────────────────────────────────────────────────────────
+   These are classes rather than long utility strings for one reason: an
+   un-nested rule inside `components` outranks `components.ui-sdk`, where
+   web.css lives. So a component looks right with no class soup at the call
+   site, and a utility on the element still wins over it. web.css stays a
+   fallback rather than something to fight with `!important`.
+   ───────────────────────────────────────────────────────────────────────── */
+
+@layer components {
+  /* ── Focus ──────────────────────────────────────────────────────────── */
+
+  :where([data-slot]):focus-visible,
+  :where(a, summary):focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 2px;
+  }
+
+  /* ── Button ─────────────────────────────────────────────────────────── */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    height: 2rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--control-line);
+    border-radius: var(--radius-control);
+    background: var(--panel);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .btn > svg {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .btn:hover:not([data-disabled]) {
+    background: var(--panel-hover);
+  }
+
+  .btn[data-disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn--solid {
+    border-color: var(--brand);
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+
+  .btn--solid:hover:not([data-disabled]) {
+    border-color: var(--brand-hover);
+    background: var(--brand-hover);
+  }
+
+  .btn--ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-soft);
+  }
+
+  .btn--ghost:hover:not([data-disabled]) {
+    background: var(--panel-hover);
+    color: var(--ink);
+  }
+
+  .btn--danger {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: var(--danger-ink);
+  }
+
+  .btn--danger:hover:not([data-disabled]) {
+    border-color: var(--danger-hover);
+    background: var(--danger-hover);
+  }
+
+  .btn--quiet-danger {
+    border-color: transparent;
+    background: transparent;
+    color: var(--danger);
+  }
+
+  .btn--quiet-danger:hover:not([data-disabled]) {
+    background: var(--danger-soft);
+  }
+
+  .btn--sm {
+    height: 1.75rem;
+    padding-inline: 0.5625rem;
+    font-size: 0.75rem;
+  }
+
+  .btn--icon,
+  .btn--icon-sm {
+    width: 2rem;
+    padding-inline: 0;
+  }
+
+  .btn--icon-sm {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .btn--icon > svg,
+  .btn--icon-sm > svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+
+  /* ── Field ──────────────────────────────────────────────────────────── */
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+
+  .field-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .field-hint {
+    font-size: 0.75rem;
+    color: var(--ink-soft);
+  }
+
+  /* ── Panel ──────────────────────────────────────────────────────────── */
+
+  .panel {
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .panel-title {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* ── Table ──────────────────────────────────────────────────────────── */
+
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+  }
+
+  .data-table th {
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--panel-inset);
+    color: var(--ink-soft);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .data-table td {
+    padding: 0.5625rem 1rem;
+    border-bottom: 1px solid var(--hairline);
+    color: var(--ink);
+    vertical-align: middle;
+  }
+
+  .data-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .data-table tbody tr {
+    transition: background-color 120ms ease;
+  }
+
+  .data-table tbody tr:hover {
+    background: var(--panel-hover);
+  }
+
+  .data-table tbody tr[data-pending] {
+    opacity: 0.55;
+  }
+
+  /* A row whose whole cell is a link: no inner padding, so the hit area
+     reaches the cell edges instead of floating inside them. */
+  .data-table td[data-flush] {
+    padding: 0;
+  }
+
+  .data-table td[data-flush] > a,
+  .data-table td[data-flush] > button {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.5625rem 1rem;
+    text-align: left;
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  /* ── Badge ──────────────────────────────────────────────────────────── */
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.0625rem 0.4375rem;
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+  }
+
+  .badge > svg {
+    width: 0.6875rem;
+    height: 0.6875rem;
+  }
+
+  .badge--neutral {
+    border-color: var(--hairline);
+    background: var(--panel-inset);
+    color: var(--ink-soft);
+  }
+
+  .badge--brand {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .badge--success {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .badge--warning {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .badge--danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .badge--outline {
+    border-color: var(--hairline-strong);
+    color: var(--ink-soft);
+  }
+
+  /* ── Callout ────────────────────────────────────────────────────────── */
+
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5625rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--panel-inset);
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+
+  .callout > svg {
+    flex-shrink: 0;
+    width: 0.9375rem;
+    height: 0.9375rem;
+    margin-top: 0.0625rem;
+  }
+
+  .callout--danger {
+    border-color: color-mix(in oklch, var(--danger) 38%, var(--hairline));
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .callout--warning {
+    border-color: color-mix(in oklch, var(--warning) 38%, var(--hairline));
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .callout--success {
+    border-color: color-mix(in oklch, var(--success) 38%, var(--hairline));
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .callout strong {
+    font-weight: 600;
+  }
+
+  /* ── Code chip ──────────────────────────────────────────────────────── */
+
+  .code-chip {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0.0625rem 0.375rem;
+    /* Breathing room on both sides regardless of the JSX whitespace around it:
+       an inline-block chip otherwise butts against the word that follows. */
+    margin-inline: 0.125rem;
+    border-radius: 0.3125rem;
+    background: var(--panel-inset);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* ── Nav ────────────────────────────────────────────────────────────── */
+
+  .nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.5625rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-control);
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .nav-link > svg {
+    flex-shrink: 0;
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+
+  .nav-link:hover {
+    background: var(--panel-hover);
+    color: var(--ink);
+  }
+
+  .nav-link[data-current] {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
+  }
+
+  /* ── Dropzone ───────────────────────────────────────────────────────── */
+
+  .dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.125rem;
+    width: 100%;
+    padding: 1.5rem 1rem;
+    border: 1px dashed var(--control-line);
+    border-radius: var(--radius-panel);
+    background: color-mix(in oklch, var(--panel) 55%, var(--canvas));
+    color: var(--ink-soft);
+    text-align: center;
+    cursor: pointer;
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .dropzone:hover,
+  .dropzone[data-dragging] {
+    border-color: var(--brand);
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  /*
+   * The picker trigger reads as an inline link inside the sentence "or choose
+   * one". web.css gives every file-input trigger the shared button look —
+   * height, padding, border — which turns two words mid-sentence into a boxed
+   * button and breaks the line it sits in.
+   */
+  .dropzone [data-slot="file-input-trigger"] {
+    display: inline;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--brand);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .dropzone [data-slot="file-input-trigger"]:hover {
+    color: var(--brand-hover);
+  }
+
+  /* ── Dialog ─────────────────────────────────────────────────────────── */
+
+  .dialog-surface {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: min(30rem, calc(100% - 2rem));
+    padding: 0;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+    box-shadow: var(--shadow-float);
+  }
+
+  .dialog-title {
+    padding: 1rem 1.25rem 0;
+    color: var(--ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .dialog-description {
+    padding: 0.25rem 1.25rem 0;
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+  }
+
+  .dialog-body {
+    padding: 0.75rem 1.25rem 1.25rem;
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    line-height: 1.55;
+  }
+
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem 1.25rem;
+    border-top: 1px solid var(--hairline);
+    border-end-start-radius: var(--radius-panel);
+    border-end-end-radius: var(--radius-panel);
+    background: var(--panel-inset);
+  }
+
+  /* ── Progress ───────────────────────────────────────────────────────── */
+
+  .progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3125rem;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .progress-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .progress-label {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-soft);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .progress-value {
+    flex-shrink: 0;
+    color: var(--ink-soft);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .progress-track {
+    width: 100%;
+    min-width: 0;
+    height: 0.3125rem;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--panel-hover);
+  }
+
+  .progress-indicator {
+    height: 100%;
+    border-radius: 9999px;
+    background: var(--brand);
+    transition: width 240ms ease-out;
+  }
+
+  .progress--success .progress-indicator {
+    background: var(--success);
+  }
+
+  .progress--danger .progress-indicator {
+    background: var(--danger);
+  }
+
+  /* ── Toast ──────────────────────────────────────────────────────────── */
+
+  .toast-region {
+    position: fixed;
+    inset-block-end: 1rem;
+    inset-inline-end: 1rem;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: min(22rem, calc(100vw - 2rem));
+    pointer-events: none;
+  }
+
+  .toast {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5625rem;
+    padding: 0.6875rem 0.875rem;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--panel);
+    box-shadow: var(--shadow-float);
+    color: var(--ink);
+    font-size: 0.8125rem;
+    pointer-events: auto;
+  }
+
+  .toast > svg {
+    flex-shrink: 0;
+    width: 1rem;
+    height: 1rem;
+    margin-top: 0.0625rem;
+  }
+
+  .toast[data-type="success"] > svg {
+    color: var(--success);
+  }
+
+  .toast[data-type="error"] > svg {
+    color: var(--danger);
+  }
+
+  .toast[data-type="warning"] > svg {
+    color: var(--warning);
+  }
+
+  .toast[data-type="info"] > svg {
+    color: var(--brand);
+  }
+
+  .toast-body {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .toast-title {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .toast-description {
+    margin-top: 0.125rem;
+    color: var(--ink-soft);
+    overflow-wrap: anywhere;
+  }
+
+  .toast-close {
+    flex-shrink: 0;
+    margin: -0.125rem -0.25rem 0 0;
+    padding: 0.1875rem;
+    border: 0;
+    border-radius: 0.3125rem;
+    background: transparent;
+    color: var(--ink-faint);
+    cursor: pointer;
+  }
+
+  .toast-close:hover {
+    background: var(--panel-hover);
+    color: var(--ink);
+  }
+
+  /* ── Popup surfaces (menu, select, tooltip) ─────────────────────────── */
+
+  .popup-surface {
+    z-index: 60;
+    min-width: 10rem;
+    padding: 0.25rem;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--panel);
+    box-shadow: var(--shadow-float);
+    color: var(--ink);
+    font-size: 0.8125rem;
+  }
+
+  .popup-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.3125rem;
+    color: var(--ink);
+    font-size: 0.8125rem;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .popup-item[data-highlighted] {
+    background: var(--panel-hover);
+    outline: none;
+  }
+
+  .popup-item[data-selected] {
+    font-weight: 600;
+  }
+
+  .popup-item[data-danger] {
+    color: var(--danger);
+  }
+
+  /* The glyph rules come last: they are less specific than the state rules
+     above, so placing them first would let a state rule's colour win. */
+  .popup-item > svg {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--ink-soft);
+  }
+
+  .popup-item[data-danger] > svg {
+    color: var(--danger);
+  }
+
+  .popup-item[data-danger][data-highlighted] {
+    background: var(--danger-soft);
+  }
+
+  .popup-separator {
+    height: 1px;
+    margin: 0.25rem 0;
+    background: var(--hairline);
+  }
+
+  .tooltip-surface {
+    z-index: 70;
+    max-width: 16rem;
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.375rem;
+    background: var(--ink);
+    color: var(--canvas);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    box-shadow: var(--shadow-panel);
+  }
+
+  /* ── Skeleton ───────────────────────────────────────────────────────── */
+
+  .skeleton {
+    border-radius: 0.375rem;
+    background: var(--panel-hover);
+    animation: skeleton-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes skeleton-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
    Utilities
    ───────────────────────────────────────────────────────────────────────── */
 
-/* Soft elevation that reads correctly on both themes. */
-@utility shadow-card {
-  box-shadow:
-    0 1px 2px -1px hsl(var(--shadow-color) / 0.12),
-    0 1px 3px hsl(var(--shadow-color) / 0.06);
+@utility tabular {
+  font-variant-numeric: tabular-nums;
 }
 
-@utility shadow-raised {
-  box-shadow:
-    0 4px 6px -4px hsl(var(--shadow-color) / 0.14),
-    0 10px 24px -8px hsl(var(--shadow-color) / 0.16);
+@utility shadow-panel {
+  box-shadow: var(--shadow-panel);
 }
 
-@utility shadow-overlay {
-  box-shadow:
-    0 8px 16px -8px hsl(var(--shadow-color) / 0.24),
-    0 24px 56px -16px hsl(var(--shadow-color) / 0.32);
+@utility shadow-float {
+  box-shadow: var(--shadow-float);
 }
 
-/* Faint grid used behind the public hero. */
+/* A hairline grid that fades out, used behind the public hero. */
 @utility bg-grid {
   background-image:
-    linear-gradient(to right, var(--border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 20%, transparent 78%);
+    linear-gradient(to right, var(--hairline) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--hairline) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 80% 55% at 50% 0%, #000 10%, transparent 72%);
 }
 
 @utility text-gradient {
   background-image: linear-gradient(
     100deg,
-    var(--foreground) 10%,
-    color-mix(in oklch, var(--primary) 85%, var(--foreground)) 90%
+    var(--ink) 5%,
+    color-mix(in oklch, var(--brand) 80%, var(--ink)) 95%
   );
   background-clip: text;
   color: transparent;
-}
-
-@utility tabular {
-  font-variant-numeric: tabular-nums;
 }

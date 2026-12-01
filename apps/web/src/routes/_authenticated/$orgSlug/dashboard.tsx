@@ -3,9 +3,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ArrowRight, Boxes, Database, HardDrive, Server } from 'lucide-react';
+import { Button } from '../../../components/ui/button';
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
@@ -42,13 +44,13 @@ function Stat({
   hint?: string;
 }): React.JSX.Element {
   return (
-    <div className="rounded-xl border border-border bg-surface p-4 shadow-card">
-      <div className="flex items-center gap-1.5 text-muted-foreground">
+    <div className="panel p-4">
+      <div className="flex items-center gap-1.5 text-ink-soft">
         {icon}
         <span className="text-xs font-medium">{label}</span>
       </div>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground tabular">{value}</p>
-      {hint ? <p className="mt-0.5 text-xs text-subtle-foreground">{hint}</p> : null}
+      <p className="tabular mt-2 text-2xl font-semibold tracking-tight text-ink">{value}</p>
+      {hint ? <p className="mt-0.5 text-xs text-ink-faint">{hint}</p> : null}
     </div>
   );
 }
@@ -63,8 +65,8 @@ function SettingRow({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
-      <dt className="w-28 shrink-0 text-[0.8125rem] font-medium text-foreground">{label}</dt>
-      <dd className="min-w-0 flex-1 text-[0.8125rem] text-muted-foreground">{children}</dd>
+      <dt className="w-28 shrink-0 text-[0.8125rem] font-medium text-ink">{label}</dt>
+      <dd className="min-w-0 flex-1 text-[0.8125rem] text-ink-soft">{children}</dd>
     </div>
   );
 }
@@ -108,32 +110,31 @@ function DashboardRoute(): React.JSX.Element {
       </section>
 
       {usageError ? (
-        <div
-          className="rounded-lg border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[0.8125rem] text-danger"
-          role="alert"
-        >
+        <p className="callout callout--danger" role="alert">
           Could not read storage usage: {usageError}
-        </div>
+        </p>
       ) : null}
 
       <section aria-labelledby="dashboard-buckets">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="dashboard-buckets" className="text-[0.9375rem] font-semibold text-foreground">
+        <div className="mb-3">
+          <h2 id="dashboard-buckets" className="text-[0.9375rem] font-semibold text-ink">
             Storage per bucket
           </h2>
         </div>
 
         {perBucket.length > 0 ? (
-          <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
+          <div className="panel overflow-hidden">
             <TableWrap>
               <Table>
-                <caption className="sr-only">Storage per bucket</caption>
+                <TableCaption>Storage per bucket</TableCaption>
                 <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Bucket</TableHead>
-                    <TableHead className="text-right">Objects</TableHead>
-                    <TableHead className="text-right">Size</TableHead>
-                    <TableHead className="text-right">
+                  <TableRow>
+                    {/* Same rule as the public table: the name column takes the
+                        slack, the numeric columns shrink to their content. */}
+                    <TableHead className="w-full">Bucket</TableHead>
+                    <TableHead className="w-px text-right">Objects</TableHead>
+                    <TableHead className="w-px text-right">Size</TableHead>
+                    <TableHead className="w-px text-right">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   </TableRow>
@@ -141,22 +142,29 @@ function DashboardRoute(): React.JSX.Element {
                 <TableBody>
                   {perBucket.map((row) => (
                     <TableRow key={row.id}>
-                      <TableCell className="font-medium text-foreground">{row.name}</TableCell>
-                      <TableCell className="tabular text-right">
+                      <TableCell className="font-medium text-ink">{row.name}</TableCell>
+                      <TableCell className="tabular text-right text-ink-soft">
                         {row.objects.toLocaleString()}
                       </TableCell>
-                      <TableCell className="tabular text-right">{formatSize(row.bytes)}</TableCell>
+                      <TableCell className="tabular text-right text-ink-soft">
+                        {formatSize(row.bytes)}
+                      </TableCell>
                       <TableCell>
                         <div className="flex justify-end">
-                          <Link
-                            to="/$orgSlug/$bucketName"
-                            params={{ orgSlug, bucketName: row.name }}
-                            search={{ prefix: '' }}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[0.8125rem] font-medium text-primary transition-colors hover:bg-primary-soft"
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            render={
+                              <Link
+                                to="/$orgSlug/$bucketName"
+                                params={{ orgSlug, bucketName: row.name }}
+                                search={{ prefix: '' }}
+                              />
+                            }
+                            icon={<ArrowRight className="order-2" />}
                           >
                             Open
-                            <ArrowRight className="size-3.5" aria-hidden="true" />
-                          </Link>
+                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -166,8 +174,8 @@ function DashboardRoute(): React.JSX.Element {
             </TableWrap>
           </div>
         ) : (
-          <div className="rounded-xl border border-border bg-surface px-4 py-10 text-center shadow-card">
-            <p className="text-[0.8125rem] text-muted-foreground">
+          <div className="panel px-4 py-10 text-center">
+            <p className="text-[0.8125rem] text-ink-soft">
               No buckets yet — create one from the bucket page to see usage here.
             </p>
           </div>
@@ -178,21 +186,20 @@ function DashboardRoute(): React.JSX.Element {
         <div className="mb-3">
           <h2
             id="dashboard-s3"
-            className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground"
+            className="flex items-center gap-2 text-[0.9375rem] font-semibold text-ink"
           >
-            <Server className="size-4 text-subtle-foreground" aria-hidden="true" />
+            <Server className="size-4 text-ink-faint" aria-hidden="true" />
             S3 access
           </h2>
-          <p className="mt-0.5 max-w-2xl text-[0.8125rem] text-muted-foreground">
-            Point <code className="rounded bg-surface-muted px-1 py-0.5">aws-cli</code>,{' '}
-            <code className="rounded bg-surface-muted px-1 py-0.5">rclone</code> or the Docker
-            registry client at these values. Credentials are per workspace, so one workspace's keys
-            cannot reach another's buckets.
+          <p className="mt-0.5 max-w-2xl text-[0.8125rem] leading-relaxed text-ink-soft">
+            Point <code className="code-chip">aws-cli</code>,{' '}
+            <code className="code-chip">rclone</code> or the Docker registry client at these values.
+            Credentials are per workspace, so one workspace's keys cannot reach another's buckets.
           </p>
         </div>
 
-        <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
-          <dl className="divide-y divide-border">
+        <div className="panel overflow-hidden">
+          <dl className="divide-y divide-hairline">
             <SettingRow label="Endpoint">
               {endpoint.isError ? (
                 <span className="text-danger">
@@ -200,16 +207,12 @@ function DashboardRoute(): React.JSX.Element {
                   {endpoint.error instanceof Error ? endpoint.error.message : 'unknown error'}
                 </span>
               ) : (
-                <code className="rounded bg-surface-muted px-1.5 py-0.5 text-foreground">
-                  {endpoint.data?.endpoint ?? '…'}
-                </code>
+                <code className="code-chip">{endpoint.data?.endpoint ?? '…'}</code>
               )}
             </SettingRow>
             <SettingRow label="Region">
-              <code className="rounded bg-surface-muted px-1.5 py-0.5 text-foreground">
-                {endpoint.data?.region ?? DEFAULT_REGION}
-              </code>{' '}
-              <span className="text-subtle-foreground">
+              <code className="code-chip">{endpoint.data?.region ?? DEFAULT_REGION}</code>{' '}
+              <span className="text-ink-faint">
                 (the deployment's default; the API does not report a region)
               </span>
             </SettingRow>

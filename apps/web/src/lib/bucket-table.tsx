@@ -1,15 +1,42 @@
-/** The bucket list, with create and delete. */
+/**
+ * The bucket list, with create and delete.
+ *
+ * ## Two dialogs, not one
+ *
+ * Creating a bucket is a form; deleting one is a question. They are different
+ * shapes, so they use different ui-sdk primitives: `Dialog` for the form (it
+ * may be dismissed while typing, and it has to stay open when the server
+ * rejects a name), and `AlertDialog` for the delete (always modal, never
+ * dismissed by a stray outside press, so a half-read warning cannot be thrown
+ * away by accident).
+ *
+ * ## State
+ *
+ * One `Store` for the panel's own UI state — no `useState`, which this repo
+ * forbids. The mutations stay exactly as they were: same invalidation keys,
+ * same 409 handling. Only the presentation changed.
+ */
 
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@ui-sdk/react/dialog';
 import { Database, Plus } from 'lucide-react';
+import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Field, Input } from '../components/ui/input';
+import { Input, TextField } from '../components/ui/input';
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
@@ -33,6 +60,9 @@ const bucketStore = new Store<BucketUiState>({ notice: null, confirming: null, p
 const patchBucketUi = (change: Partial<BucketUiState>): void => {
   bucketStore.setState((state) => ({ ...state, ...change }));
 };
+
+/** Whether the create dialog is up. Separate from the panel state: it outlives a re-render of the list. */
+const createOpenStore = new Store(false);
 
 export interface BucketTableProps {
   readonly buckets: readonly BucketSummary[];
@@ -90,20 +120,29 @@ export function BucketTable({
   });
 
   return (
-    <section aria-label="Buckets">
+    <section aria-labelledby="buckets-heading">
       {notice ? (
         <NoticeBanner notice={notice} onDismiss={() => patchBucketUi({ notice: null })} />
       ) : null}
 
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="text-[0.9375rem] font-semibold text-foreground">Buckets</h2>
+        <div className="flex items-center gap-2">
+          <h2 id="buckets-heading" className="text-[0.9375rem] font-semibold text-ink">
+            Buckets
+          </h2>
+          {buckets.length > 0 ? (
+            <Badge tone="neutral" className="tabular">
+              {buckets.length}
+            </Badge>
+          ) : null}
+        </div>
         {canWrite && buckets.length > 0 ? (
           <CreateBucketButton orgSlug={orgSlug} onCreated={onOpen} />
         ) : null}
       </div>
 
       {buckets.length === 0 ? (
-        <div className="rounded-xl border border-border bg-surface shadow-card">
+        <div className="panel">
           <EmptyState
             icon={<Database className="size-5" />}
             title="No buckets yet"
@@ -118,55 +157,61 @@ export function BucketTable({
           />
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
+        <div className="panel overflow-hidden">
           <TableWrap>
             <Table>
-              <caption className="sr-only">Buckets in this workspace</caption>
+              <TableCaption>Buckets in this workspace</TableCaption>
               <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead>Name</TableHead>
-                  <TableHead className="text-right">Objects</TableHead>
-                  <TableHead className="hidden sm:table-cell">Created</TableHead>
-                  <TableHead className="text-right">
+                <TableRow>
+                  {/* Name takes the slack; the rest size to their content. */}
+                  <TableHead className="w-full">Name</TableHead>
+                  <TableHead className="w-px text-right">Objects</TableHead>
+                  <TableHead className="hidden w-px sm:table-cell">Created</TableHead>
+                  <TableHead className="w-px text-right">
                     <span className="sr-only">Actions</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {buckets.map((bucket) => (
-                  <TableRow key={bucket.id}>
-                    <TableCell className="p-0">
-                      <button
-                        type="button"
-                        onClick={() => onOpen(bucket.name)}
-                        className="flex w-full items-center gap-2.5 px-4 py-3 text-left font-medium text-foreground transition-colors hover:text-primary"
-                      >
-                        <Database
-                          className="size-3.5 shrink-0 text-subtle-foreground"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{bucket.name}</span>
+                  <TableRow key={bucket.id} pending={pending === bucket.name}>
+                    <TableCell flush>
+                      <button type="button" onClick={() => onOpen(bucket.name)}>
+                        <Database className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                        <span className="truncate font-medium">{bucket.name}</span>
                       </button>
                     </TableCell>
-                    <TableCell className="tabular text-right">
+                    <TableCell className="tabular text-right text-ink-soft">
                       {bucket.objectCount.toLocaleString()}
                     </TableCell>
-                    <TableCell className="hidden whitespace-nowrap sm:table-cell">
+                    <TableCell className="hidden whitespace-nowrap text-ink-soft sm:table-cell">
                       {formatDate(bucket.createdAt)}
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-1">
-                        <Button variant="ghost" size="sm" onClick={() => onOpen(bucket.name)}>
+                        {/*
+                          Names carry the bucket. Three rows each with a button
+                          called just "Open" or "Delete" is ambiguous in a screen
+                          reader's element list, where the row heading is not
+                          read alongside the control.
+                        */}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Open bucket ${bucket.name}`}
+                          onClick={() => onOpen(bucket.name)}
+                        >
                           Open
                         </Button>
                         {canWrite ? (
                           <Button
-                            variant="dangerGhost"
+                            variant="quietDanger"
                             size="sm"
                             disabled={pending === bucket.name}
+                            aria-label={`Delete bucket ${bucket.name}`}
                             onClick={() => patchBucketUi({ confirming: bucket })}
                           >
-                            {pending === bucket.name ? 'Working…' : 'Delete'}
+                            Delete
                           </Button>
                         ) : null}
                       </div>
@@ -188,10 +233,10 @@ export function BucketTable({
           onCancel={() => patchBucketUi({ confirming: null })}
           onConfirm={() => deleteMutation.mutate(confirming)}
         >
-          <p className="text-foreground">
+          <p className="text-ink">
             Delete the bucket <strong className="font-semibold">{confirming.name}</strong>?
           </p>
-          <p className="mt-2 text-[0.8125rem] text-muted-foreground">
+          <p className="mt-2 text-[0.8125rem] text-ink-soft">
             The server refuses if the bucket still contains objects.
           </p>
         </ConfirmDialog>
@@ -207,7 +252,7 @@ function CreateBucketButton({
   orgSlug: string;
   onCreated: (name: string) => void;
 }): React.JSX.Element {
-  const open = useSelector(dialogOpenStore, (value) => value);
+  const open = useSelector(createOpenStore, (value) => value);
   const queryClient = useQueryClient();
 
   const createMutation = useMutation({
@@ -217,7 +262,7 @@ function CreateBucketButton({
     },
     onSuccess: async (name) => {
       await queryClient.invalidateQueries({ queryKey: keys.bucketList(orgSlug) });
-      dialogOpenStore.setState(() => false);
+      createOpenStore.setState(() => false);
       onCreated(name);
     },
   });
@@ -237,61 +282,70 @@ function CreateBucketButton({
         variant="primary"
         size="sm"
         icon={<Plus />}
-        onClick={() => dialogOpenStore.setState(() => true)}
+        onClick={() => createOpenStore.setState(() => true)}
       >
         New bucket
       </Button>
 
-      {open ? (
-        <ConfirmDialog
-          title="Create bucket"
-          description="Lowercase, 3–63 characters, no underscores."
-          confirmLabel="Create"
-          tone="primary"
-          busy={createMutation.isPending}
-          onCancel={() => dialogOpenStore.setState(() => false)}
-          onConfirm={() => void form.handleSubmit()}
-        >
-          <form.Field name="name">
-            {(field) => (
-              <Field
-                label="Bucket name"
-                htmlFor="bucket-name"
-                hint="The server enforces its own naming rules and reports its message when a name is rejected."
-              >
-                <Input
-                  id="bucket-name"
-                  type="text"
-                  value={field.state.value}
-                  autoComplete="off"
-                  spellCheck={false}
-                  autoFocus
-                  onChange={(event) => field.handleChange(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Enter') return;
-                    event.preventDefault();
-                    void form.handleSubmit();
-                  }}
-                />
-              </Field>
-            )}
-          </form.Field>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => createOpenStore.setState(() => next)}
+        presentation="auto"
+      >
+        <DialogBackdrop />
+        <DialogContent className="dialog-surface">
+          <DialogTitle className="dialog-title">New bucket</DialogTitle>
+          <DialogDescription className="dialog-description">
+            Lowercase, 3–63 characters, no underscores.
+          </DialogDescription>
 
-          {createMutation.isError ? (
-            <p
-              className="mt-3 rounded-lg border border-danger/35 bg-danger-soft px-3 py-2 text-[0.8125rem] text-danger"
-              role="alert"
+          <form
+            className="dialog-body"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void form.handleSubmit();
+            }}
+          >
+            <form.Field name="name">
+              {(field) => (
+                <TextField
+                  label="Bucket name"
+                  hint="The server enforces its own naming rules and reports its message when a name is rejected."
+                  error={createMutation.isError ? messageOf(createMutation.error) : null}
+                >
+                  <Input
+                    type="text"
+                    value={field.state.value}
+                    onValueChange={(next) => field.handleChange(next)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    required
+                  />
+                </TextField>
+              )}
+            </form.Field>
+            {/* A submit button inside the form so Enter works without a key handler. */}
+            <button type="submit" className="sr-only" tabIndex={-1}>
+              Create
+            </button>
+          </form>
+
+          <div className="dialog-actions">
+            <DialogClose render={<Button variant="ghost" size="sm" />}>Cancel</DialogClose>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={createMutation.isPending}
+              onClick={() => void form.handleSubmit()}
             >
-              {messageOf(createMutation.error)}
-            </p>
-          ) : null}
-        </ConfirmDialog>
-      ) : null}
+              {createMutation.isPending ? 'Creating…' : 'Create'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
-
-const dialogOpenStore = new Store(false);
 
 const isConflict = (error: unknown): boolean => {
   const status = statusOf(error);

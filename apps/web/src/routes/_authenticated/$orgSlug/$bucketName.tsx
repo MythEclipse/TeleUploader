@@ -33,13 +33,18 @@ export const Route = createFileRoute('/_authenticated/$orgSlug/$bucketName')({
   },
 
   component: BucketRoute,
-  notFoundComponent: () => (
+  notFoundComponent: BucketNotFound,
+});
+
+function BucketNotFound(): React.JSX.Element {
+  const { bucketName } = Route.useParams();
+  return (
     <NotFound
-      title="Bucket not found"
+      title={`Bucket "${bucketName}" not found`}
       detail="No bucket by that name exists in this workspace. It may have been deleted, or the link may belong to a different workspace."
     />
-  ),
-});
+  );
+}
 
 function BucketRoute(): React.JSX.Element {
   const { orgSlug, bucketName } = Route.useRouteContext();

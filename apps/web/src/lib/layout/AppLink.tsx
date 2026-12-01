@@ -8,7 +8,8 @@ import type { AnchorHTMLAttributes, ReactNode } from 'react';
 
 export interface AppLinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> {
   readonly to: string;
-  children: ReactNode;
+  /** Optional: the link can also be handed to a component's `render` prop, which supplies its own children. */
+  children?: ReactNode;
 }
 
 export const AppLink = ({ to, children, ...rest }: AppLinkProps): React.JSX.Element => (

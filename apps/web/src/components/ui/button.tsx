@@ -1,66 +1,70 @@
-import { cva, type VariantProps } from 'class-variance-authority';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { cn } from '../../lib/utils';
-
 /**
- * Button surface. `primary` is the one affirmative action on a page; everything
- * else is `secondary` (bordered) or `ghost` (no chrome until hover).
+ * Button — a thin skin over `@ui-sdk/react`'s Button.
  *
- * Colours come from semantic tokens, so both themes are correct by construction.
+ * ## Why wrap it at all
+ *
+ * ui-sdk's Button carries the behaviour that matters: a Promise returned from
+ * `onClick` makes it pending (aria-busy, presses ignored, focus kept), and
+ * `render` turns it into a link without losing any of that. What it does not
+ * carry is a look — components ship unstyled. This module supplies the look as
+ * a class in the `components` layer (see `index.css`), so the call site stays a
+ * word (`variant="primary"`) instead of a pile of utilities, while a one-off
+ * utility on the element still wins over it.
+ *
+ * ## Icon-only buttons
+ *
+ * A glyph carries no accessible name, so an icon-only button needs an
+ * `aria-label`. That is a convention the call sites follow rather than
+ * something this type can enforce without splitting it in two.
  */
-const button = cva(
-  'inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-150 disabled:pointer-events-none disabled:opacity-50 active:translate-y-px [&_svg]:pointer-events-none [&_svg]:shrink-0',
-  {
-    variants: {
-      variant: {
-        primary:
-          'bg-primary text-primary-foreground shadow-card hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring',
-        secondary:
-          'border border-border-strong bg-surface text-foreground shadow-card hover:bg-surface-hover',
-        ghost: 'bg-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
-        danger:
-          'bg-danger text-danger-foreground shadow-card hover:bg-danger-hover focus-visible:ring-2 focus-visible:ring-danger/40',
-        dangerGhost:
-          'bg-transparent text-danger hover:bg-danger-soft focus-visible:ring-2 focus-visible:ring-danger/40',
-        link: 'h-auto bg-transparent p-0 text-primary underline-offset-4 hover:underline',
-      },
-      size: {
-        sm: 'h-8 px-2.5 text-[0.8125rem] [&_svg]:size-3.5',
-        md: 'h-9 px-3.5 text-sm [&_svg]:size-4',
-        lg: 'h-11 px-5 text-[0.9375rem] [&_svg]:size-4',
-        icon: 'size-9 [&_svg]:size-4',
-        iconSm: 'size-8 [&_svg]:size-3.5',
-      },
-    },
-    defaultVariants: { variant: 'secondary', size: 'md' },
-  },
-);
 
-export interface ButtonProps
-  extends ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof button> {
-  /**
-   * Rendered before the label.
-   *
-   * Decorative: an icon-only button needs an `aria-label`, because the glyph
-   * carries no accessible name of its own.
-   */
+import { Button as UiButton } from '@ui-sdk/react/button';
+import type { ComponentProps, ReactNode } from 'react';
+
+type UiButtonProps = ComponentProps<typeof UiButton>;
+
+export type ButtonVariant = 'secondary' | 'primary' | 'ghost' | 'danger' | 'quietDanger';
+export type ButtonSize = 'md' | 'sm' | 'icon' | 'iconSm';
+
+const VARIANT_CLASS: Record<ButtonVariant, string> = {
+  secondary: '',
+  primary: 'btn--solid',
+  ghost: 'btn--ghost',
+  danger: 'btn--danger',
+  quietDanger: 'btn--quiet-danger',
+};
+
+const SIZE_CLASS: Record<ButtonSize, string> = {
+  md: '',
+  sm: 'btn--sm',
+  icon: 'btn--icon',
+  iconSm: 'btn--icon-sm',
+};
+
+export interface ButtonProps extends Omit<UiButtonProps, 'children'> {
+  readonly variant?: ButtonVariant;
+  readonly size?: ButtonSize;
+  /** Rendered before the label. Decorative — the button still needs its own name. */
   readonly icon?: ReactNode;
+  readonly children?: ReactNode;
 }
 
-export const Button = ({
-  variant,
-  size,
+export function Button({
+  variant = 'secondary',
+  size = 'md',
   icon,
   className,
-  type = 'button',
   children,
   ...props
-}: ButtonProps): React.JSX.Element => (
-  <button type={type} className={cn(button({ variant, size }), className)} {...props}>
-    {icon}
-    {children}
-  </button>
-);
+}: ButtonProps): React.JSX.Element {
+  const classes = ['btn', VARIANT_CLASS[variant], SIZE_CLASS[size], className]
+    .filter(Boolean)
+    .join(' ');
 
-export { button as buttonVariants };
+  return (
+    <UiButton className={classes} {...props}>
+      {icon}
+      {children}
+    </UiButton>
+  );
+}

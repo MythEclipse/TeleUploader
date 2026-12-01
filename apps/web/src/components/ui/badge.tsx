@@ -1,28 +1,30 @@
-import { cva, type VariantProps } from 'class-variance-authority';
+/**
+ * Badge — a small status pill.
+ *
+ * Deliberately not a ui-sdk component: ui-sdk covers things with behaviour
+ * (a state machine, a popup, a focus contract), and a pill has none. It is a
+ * span with a look, so it is a span with a look.
+ */
+
 import type { HTMLAttributes } from 'react';
-import { cn } from '../../lib/utils';
 
-const badge = cva(
-  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium leading-5 whitespace-nowrap [&_svg]:size-3',
-  {
-    variants: {
-      variant: {
-        neutral: 'border-border bg-surface-muted text-muted-foreground',
-        primary: 'border-transparent bg-primary-soft text-primary',
-        success: 'border-transparent bg-success-soft text-success',
-        warning: 'border-transparent bg-warning-soft text-warning',
-        danger: 'border-transparent bg-danger-soft text-danger',
-        outline: 'border-border-strong bg-transparent text-muted-foreground',
-      },
-    },
-    defaultVariants: { variant: 'neutral' },
-  },
-);
+export type BadgeTone = 'neutral' | 'brand' | 'success' | 'warning' | 'danger' | 'outline';
 
-export interface BadgeProps extends HTMLAttributes<HTMLSpanElement>, VariantProps<typeof badge> {}
+const TONE_CLASS: Record<BadgeTone, string> = {
+  neutral: 'badge--neutral',
+  brand: 'badge--brand',
+  success: 'badge--success',
+  warning: 'badge--warning',
+  danger: 'badge--danger',
+  outline: 'badge--outline',
+};
 
-export const Badge = ({ variant, className, ...props }: BadgeProps): React.JSX.Element => (
-  <span className={cn(badge({ variant }), className)} {...props} />
-);
+export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
+  readonly tone?: BadgeTone;
+}
 
-export { badge as badgeVariants };
+export function Badge({ tone = 'neutral', className, ...props }: BadgeProps): React.JSX.Element {
+  return (
+    <span className={['badge', TONE_CLASS[tone], className].filter(Boolean).join(' ')} {...props} />
+  );
+}

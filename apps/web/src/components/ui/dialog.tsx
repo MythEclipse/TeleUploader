@@ -1,85 +1,103 @@
-import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { cn } from '../../lib/utils';
-
 /**
- * Modal dialog, backed by Radix.
+ * Modal surfaces, on `@ui-sdk/react`'s Dialog and Alert Dialog.
  *
- * Radix supplies what the hand-rolled version was missing: a focus trap, focus
- * restore on close, `Escape` handling, `aria-modal` wiring, and body scroll
- * lock. The visible surface is ours.
+ * ## Why Alert Dialog and not Dialog
+ *
+ * Every modal in this app asks a question that needs an explicit answer
+ * ("Delete this object?"). Alert Dialog is the one that cannot be dismissed by
+ * accident: it is always modal, an outside press never closes it, and Escape is
+ * the only quiet exit. A Dialog would let a stray click outside the box dismiss
+ * a destructive confirmation, which is exactly the wrong reflex to train.
+ *
+ * ## Pending is a property of the Close part, not of this component
+ *
+ * `AlertDialogClose` accepts an `action` that may return a Promise. While that
+ * Promise runs the part gets `data-pending`, `aria-busy` and `aria-disabled`,
+ * the dialog stays open, and a second press is ignored. So "Working…" is not
+ * local state here — it is what the component already does, driven by the
+ * caller's mutation. That is why `busy` is expressed as a disabled prop rather
+ * than a label swap.
  */
 
-export interface DialogProps {
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@ui-sdk/react/alert-dialog';
+import type { ReactNode } from 'react';
+import { Button } from './button';
+
+export interface ConfirmDialogProps {
   readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly children: ReactNode;
-}
-
-export const Dialog = ({ open, onOpenChange, children }: DialogProps): React.JSX.Element => (
-  <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-    {children}
-  </DialogPrimitive.Root>
-);
-
-export const DialogTrigger = DialogPrimitive.Trigger;
-export const DialogClose = DialogPrimitive.Close;
-
-export interface DialogContentProps {
   readonly title: string;
-  /** Announced under the title. Optional; omit when the body speaks for itself. */
+  /** Announced under the title. Says what the action costs, not what it does. */
   readonly description?: string;
-  readonly children: ReactNode;
-  readonly className?: string;
-  /** Extra controls rendered in the footer, right-aligned. */
-  readonly footer?: ReactNode;
+  readonly confirmLabel: string;
+  readonly cancelLabel?: string;
+  readonly busy?: boolean;
+  readonly tone?: 'danger' | 'primary';
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+  readonly children?: ReactNode;
 }
 
-export const DialogContent = ({
+/**
+ * A question with two answers.
+ *
+ * `data-agent-confirm` marks the affirmative button so an automated client can
+ * find it by role and name without guessing which of the two buttons it is.
+ */
+export function ConfirmDialog({
+  open,
   title,
   description,
+  confirmLabel,
+  cancelLabel = 'Cancel',
+  busy = false,
+  tone = 'danger',
+  onCancel,
+  onConfirm,
   children,
-  className,
-  footer,
-}: DialogContentProps): React.JSX.Element => (
-  <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay className="fixed inset-0 z-100 bg-black/55 backdrop-blur-[2px] data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in" />
-    <DialogPrimitive.Content
-      className={cn(
-        'fixed left-1/2 top-1/2 z-100 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-border bg-surface shadow-overlay',
-        'data-[state=closed]:animate-zoom-out data-[state=open]:animate-zoom-in',
-        className,
-      )}
-    >
-      <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
-        <div>
-          <DialogPrimitive.Title className="text-[0.9375rem] font-semibold text-foreground">
-            {title}
-          </DialogPrimitive.Title>
-          {description ? (
-            <DialogPrimitive.Description className="mt-0.5 text-[0.8125rem] text-muted-foreground">
-              {description}
-            </DialogPrimitive.Description>
-          ) : null}
-        </div>
-        <DialogPrimitive.Close
-          className="-mr-1 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          aria-label="Close dialog"
-        >
-          <X className="size-4" />
-        </DialogPrimitive.Close>
-      </div>
+}: ConfirmDialogProps): React.JSX.Element {
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => (next ? undefined : onCancel())}>
+      <AlertDialogBackdrop />
+      <AlertDialogContent className="dialog-surface">
+        <AlertDialogTitle className="dialog-title">{title}</AlertDialogTitle>
+        {description ? (
+          <AlertDialogDescription className="dialog-description">
+            {description}
+          </AlertDialogDescription>
+        ) : null}
 
-      <div className="max-h-[65vh] overflow-y-auto px-5 py-4 text-sm text-muted-foreground">
-        {children}
-      </div>
+        <div className="dialog-body">{children}</div>
 
-      {footer ? (
-        <div className="flex items-center justify-end gap-2 border-t border-border bg-surface-muted/60 px-5 py-3">
-          {footer}
+        <div className="dialog-actions">
+          <AlertDialogClose
+            render={<Button variant="ghost" disabled={busy} />}
+            aria-label={cancelLabel}
+          >
+            {cancelLabel}
+          </AlertDialogClose>
+          <AlertDialogClose
+            value="confirm"
+            data-agent-confirm=""
+            render={
+              <Button
+                variant={tone === 'danger' ? 'danger' : 'primary'}
+                disabled={busy}
+                onClick={onConfirm}
+              />
+            }
+            aria-label={confirmLabel}
+          >
+            {busy ? 'Working…' : confirmLabel}
+          </AlertDialogClose>
         </div>
-      ) : null}
-    </DialogPrimitive.Content>
-  </DialogPrimitive.Portal>
-);
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

@@ -3,8 +3,19 @@
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ArrowRight, Copy, Download, Files, ShieldCheck, Zap } from 'lucide-react';
+import { Button } from '../components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableWrap,
+} from '../components/ui/table';
 import { useAuthState } from '../lib/auth-store';
-import { FileTypeIcon } from '../lib/components';
+import { EmptyState, FileTypeIcon } from '../lib/components';
 import { formatDate, formatMime, formatSize } from '../lib/format';
 import { publicFilesQuery } from '../lib/queries';
 import { QuickUpload } from '../lib/quick-upload';
@@ -25,6 +36,25 @@ export const Route = createFileRoute('/')({
   component: PublicHomeRoute,
 });
 
+/** The three claims under the hero. Static copy, so it lives outside the render. */
+const PILLARS = [
+  {
+    icon: ShieldCheck,
+    title: 'Private by default',
+    body: 'Each workspace gets its own buckets and its own keys.',
+  },
+  {
+    icon: Zap,
+    title: 'S3-compatible',
+    body: 'Point aws-cli, rclone or a registry client straight at it.',
+  },
+  {
+    icon: Files,
+    title: 'Direct links',
+    body: 'Every file has a stable URL you can share or script against.',
+  },
+] as const;
+
 function PublicHomeRoute(): React.JSX.Element {
   const { cursor } = Route.useSearch();
   const auth = useAuthState();
@@ -37,19 +67,19 @@ function PublicHomeRoute(): React.JSX.Element {
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
-      <section className="relative isolate overflow-hidden border-b border-border py-14 sm:py-20">
-        <div className="absolute inset-0 -z-10 bg-grid opacity-40" aria-hidden="true" />
+      <section className="relative isolate overflow-hidden pt-14 pb-8 sm:pt-20 sm:pb-10">
+        <div className="absolute inset-0 -z-10 bg-grid opacity-50" aria-hidden="true" />
 
         <div className="mx-auto max-w-2xl text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-card">
-            <ShieldCheck className="size-3 text-primary" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-panel px-2.5 py-1 text-xs font-medium text-ink-soft shadow-panel">
+            <ShieldCheck className="size-3 text-brand" aria-hidden="true" />
             Files served straight from Telegram storage
           </span>
 
-          <h1 className="mt-4 text-3xl font-bold tracking-tight text-gradient sm:text-4xl">
+          <h1 className="text-gradient mt-4 text-3xl font-bold tracking-tight sm:text-4xl">
             Public file explorer
           </h1>
-          <p className="mx-auto mt-3 max-w-xl text-pretty text-[0.9375rem] leading-relaxed text-muted-foreground">
+          <p className="mx-auto mt-3 max-w-xl text-pretty text-[0.9375rem] leading-relaxed text-ink-soft">
             Browse and download files shared publicly through this deployment. Every file is
             addressable by a direct link — no account needed.
           </p>
@@ -58,15 +88,14 @@ function PublicHomeRoute(): React.JSX.Element {
 
           {signedOut ? (
             <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-              <Link
-                to="/login"
-                search={{ redirect: '' }}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-border-strong bg-surface px-4 text-sm font-medium text-foreground shadow-card transition-colors hover:bg-surface-hover"
+              <Button
+                size="md"
+                render={<Link to="/login" search={{ redirect: '' }} />}
+                icon={<ArrowRight className="order-2" />}
               >
                 Sign in with Google
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Link>
-              <span className="text-[0.8125rem] text-muted-foreground">
+              </Button>
+              <span className="text-[0.8125rem] text-ink-soft">
                 to get private buckets and S3 credentials
               </span>
             </div>
@@ -75,108 +104,81 @@ function PublicHomeRoute(): React.JSX.Element {
       </section>
 
       {error ? (
-        <div
-          className="mt-8 rounded-lg border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[0.8125rem] text-danger"
-          role="alert"
-        >
+        <p className="callout callout--danger mt-8" role="alert">
           {error}
-        </div>
+        </p>
       ) : null}
 
-      <section aria-labelledby="public-files-heading" className="mt-8">
+      <section aria-labelledby="public-files-heading" className="mt-4 sm:mt-6">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2
             id="public-files-heading"
-            className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground"
+            className="flex items-center gap-2 text-[0.9375rem] font-semibold text-ink"
           >
-            <Files className="size-4 text-subtle-foreground" aria-hidden="true" />
+            <Files className="size-4 text-ink-faint" aria-hidden="true" />
             Public files
           </h2>
-          <span className="text-[0.8125rem] text-muted-foreground">
+          <span className="text-[0.8125rem] text-ink-soft tabular">
             {files.length} {files.length === 1 ? 'file' : 'files'}
           </span>
         </div>
 
-        <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
+        <div className="panel overflow-hidden">
           {query.isPending ? (
-            <div className="space-y-2 p-3">
+            <div className="space-y-2 p-3" aria-hidden="true">
               {[0, 1, 2].map((row) => (
                 <div key={row} className="flex items-center gap-3 px-1 py-2.5">
-                  <div className="size-8 animate-pulse rounded-lg bg-surface-hover" />
-                  <div className="h-3 w-1/3 animate-pulse rounded bg-surface-hover" />
-                  <div className="ml-auto h-3 w-16 animate-pulse rounded bg-surface-hover" />
+                  <div className="skeleton size-8 rounded-lg" />
+                  <div className="skeleton h-3 w-1/3" />
+                  <div className="skeleton ml-auto h-3 w-16" />
                 </div>
               ))}
             </div>
           ) : files.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="mb-3 flex size-11 items-center justify-center rounded-full border border-border bg-surface-muted text-subtle-foreground">
-                <Files className="size-5" aria-hidden="true" />
-              </div>
-              <h3 className="text-sm font-semibold text-foreground">No public files yet</h3>
-              <p className="mt-1 max-w-sm text-[0.8125rem] text-muted-foreground">
-                Nothing has been shared publicly on this deployment.
-              </p>
-            </div>
+            <EmptyState
+              icon={<Files className="size-5" />}
+              title="No public files yet"
+              description="Nothing has been shared publicly on this deployment."
+            />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm">
-                <caption className="sr-only">Publicly shared files</caption>
-                <thead className="bg-surface-muted/70">
-                  <tr>
-                    <th
-                      scope="col"
-                      className="px-4 py-2.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Name
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-4 py-2.5 text-right text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Size
-                    </th>
-                    <th
-                      scope="col"
-                      className="hidden px-4 py-2.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell"
-                    >
-                      Type
-                    </th>
-                    <th
-                      scope="col"
-                      className="hidden px-4 py-2.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell"
-                    >
-                      Shared
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-4 py-2.5 text-right text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
+            <TableWrap>
+              <Table>
+                <TableCaption>Publicly shared files</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    {/*
+                      Widths are declared, not left to the browser. With every
+                      cell auto-sized the name column — the one that actually
+                      needs the room — collapsed to its smallest truncated
+                      width while Size and Shared took 200px+ each for four
+                      characters. `w-full` on the name plus `w-px` on the rest
+                      gives the name every spare pixel and shrinks the others to
+                      their content.
+                    */}
+                    <TableHead className="w-full">Name</TableHead>
+                    <TableHead className="w-px text-right">Size</TableHead>
+                    <TableHead className="hidden w-px sm:table-cell">Type</TableHead>
+                    <TableHead className="hidden w-px sm:table-cell">Shared</TableHead>
+                    <TableHead className="w-px text-right">
                       <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {files.map((file) => (
-                    <tr
-                      key={file.public_id}
-                      className="transition-colors hover:bg-surface-hover/60"
-                    >
-                      <td className="max-w-0 px-4 py-3">
+                    <TableRow key={file.public_id}>
+                      <TableCell className="max-w-0">
                         <div className="flex items-center gap-3">
                           <FileTypeIcon mimeType={file.mime_type} />
-                          <span
-                            className="truncate font-medium text-foreground"
-                            title={file.file_name}
-                          >
+                          <span className="truncate font-medium text-ink" title={file.file_name}>
                             {file.file_name}
                           </span>
                         </div>
-                      </td>
-                      <td className="tabular whitespace-nowrap px-4 py-3 text-right text-muted-foreground">
+                      </TableCell>
+                      <TableCell className="tabular whitespace-nowrap text-right text-ink-soft">
                         {formatSize(file.size_bytes)}
-                      </td>
-                      <td className="hidden whitespace-nowrap px-4 py-3 text-muted-foreground sm:table-cell">
+                      </TableCell>
+                      <TableCell className="hidden whitespace-nowrap text-ink-soft sm:table-cell">
                         {/*
                           The MIME type, NOT `file_type`.
                           `file_type` is the Telegram send classification
@@ -188,53 +190,54 @@ function PublicHomeRoute(): React.JSX.Element {
                           is what actually distinguishes a GIF from a PDF.
                         */}
                         {formatMime(file.mime_type)}
-                      </td>
-                      <td className="hidden whitespace-nowrap px-4 py-3 text-muted-foreground sm:table-cell">
+                      </TableCell>
+                      <TableCell className="hidden whitespace-nowrap text-ink-soft sm:table-cell">
                         {formatDate(file.created_at)}
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <div className="flex items-center justify-end gap-0.5">
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
                             onClick={() => {
                               void navigator.clipboard.writeText(file.download_url);
                             }}
                             aria-label={`Copy link for ${file.file_name}`}
                             title="Copy direct link"
-                            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                          >
-                            <Copy className="size-3.5" aria-hidden="true" />
-                          </button>
-                          <a
-                            href={file.download_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            download={file.file_name}
+                            icon={<Copy />}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
+                            render={
+                              <a
+                                href={file.download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                download={file.file_name}
+                              />
+                            }
                             aria-label={`Download ${file.file_name}`}
                             title="Download"
-                            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                          >
-                            <Download className="size-3.5" aria-hidden="true" />
-                          </a>
+                            icon={<Download />}
+                          />
                         </div>
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+              </Table>
+            </TableWrap>
           )}
 
           {data?.next_cursor ? (
-            <div className="flex justify-end border-t border-border bg-surface-muted/60 px-4 py-3">
-              <Link
-                to="/"
-                search={{ cursor: data.next_cursor }}
-                className="inline-flex h-9 items-center gap-2 rounded-lg border border-border-strong bg-surface px-3.5 text-sm font-medium text-foreground shadow-card transition-colors hover:bg-surface-hover"
+            <div className="flex justify-end border-t border-hairline bg-panel-inset px-4 py-3">
+              <Button
+                render={<Link to="/" search={{ cursor: data.next_cursor }} />}
+                icon={<ArrowRight className="order-2" />}
               >
                 Next page
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Link>
+              </Button>
             </div>
           ) : null}
         </div>
@@ -242,32 +245,11 @@ function PublicHomeRoute(): React.JSX.Element {
 
       {signedOut ? (
         <section className="mt-10 grid gap-3 sm:grid-cols-3">
-          {[
-            {
-              icon: ShieldCheck,
-              title: 'Private by default',
-              body: 'Each workspace gets its own buckets and its own keys.',
-            },
-            {
-              icon: Zap,
-              title: 'S3-compatible',
-              body: 'Point aws-cli, rclone or a registry client straight at it.',
-            },
-            {
-              icon: Files,
-              title: 'Direct links',
-              body: 'Every file has a stable URL you can share or script against.',
-            },
-          ].map((item) => (
-            <div
-              key={item.title}
-              className="rounded-xl border border-border bg-surface p-4 shadow-card"
-            >
-              <item.icon className="size-4 text-primary" aria-hidden="true" />
-              <h3 className="mt-2 text-[0.8125rem] font-semibold text-foreground">{item.title}</h3>
-              <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                {item.body}
-              </p>
+          {PILLARS.map((item) => (
+            <div key={item.title} className="panel p-4">
+              <item.icon className="size-4 text-brand" aria-hidden="true" />
+              <h3 className="mt-2 text-[0.8125rem] font-semibold text-ink">{item.title}</h3>
+              <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-ink-soft">{item.body}</p>
             </div>
           ))}
         </section>

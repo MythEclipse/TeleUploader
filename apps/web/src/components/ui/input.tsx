@@ -1,55 +1,73 @@
-import type { InputHTMLAttributes, TextareaHTMLAttributes } from 'react';
-import { cn } from '../../lib/utils';
+/**
+ * Text controls and their labels, on `@ui-sdk/react`'s Input and Field.
+ *
+ * ## Why Field instead of `htmlFor`
+ *
+ * The old primitive wired a label to a control with a hand-written `htmlFor`
+ * and a matching `id`. That works until a caller forgets the pair, and then the
+ * label silently names nothing. Field's parts connect themselves: the label
+ * names the control with `aria-labelledby`, the description and any error
+ * describe it with `aria-describedby`, and an invalid control gets
+ * `aria-invalid`. So the caller passes no ids at all, and there is no pair to
+ * get wrong.
+ */
 
-const field =
-  'w-full rounded-lg border border-border-strong bg-surface px-3 text-sm text-foreground placeholder:text-subtle-foreground transition-[border-color,box-shadow] duration-150 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60';
+import { FieldDescription, FieldLabel, Field as UiField } from '@ui-sdk/react/field';
+import { InputClear, InputGroup, Input as UiInput } from '@ui-sdk/react/input';
+import type { ComponentProps, ReactNode } from 'react';
 
-export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {}
+export type InputProps = ComponentProps<typeof UiInput>;
 
-export const Input = ({ className, ...props }: InputProps): React.JSX.Element => (
-  <input className={cn(field, 'h-9', className)} {...props} />
-);
+/** A native `<input>`, wired to the Field it sits in. */
+export function Input({ className, ...props }: InputProps): React.JSX.Element {
+  return <UiInput className={['w-full', className].filter(Boolean).join(' ')} {...props} />;
+}
 
-export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {}
-
-export const Textarea = ({ className, ...props }: TextareaProps): React.JSX.Element => (
-  <textarea className={cn(field, 'min-h-20 py-2', className)} {...props} />
-);
-
-export interface FieldProps {
+export interface TextFieldProps {
   readonly label: string;
+  /** Helper text under the control. Replaced by `error` when there is one. */
   readonly hint?: string;
-  /** Rendered under the control, in the danger colour. Takes precedence over `hint`. */
   readonly error?: string | null;
-  readonly htmlFor?: string;
-  readonly children: React.ReactNode;
+  readonly name?: string;
+  readonly disabled?: boolean;
+  readonly invalid?: boolean;
+  readonly children: ReactNode;
   readonly className?: string;
 }
 
 /**
- * Label + control + hint, with the label wired to the control by `htmlFor`.
+ * Label + control + hint/error.
  *
- * The hint is deliberately not `aria-describedby`: callers pass their own
- * `id`s on the control, and a mismatched reference is worse than none. A real
- * error is surfaced by the caller on the control itself.
+ * `invalid` is passed through to Field rather than left to the browser so a
+ * server-side rejection shows as a field error immediately, instead of waiting
+ * for a submit that will never validate locally.
  */
-export const Field = ({
+export function TextField({
   label,
   hint,
   error,
-  htmlFor,
+  name,
+  disabled,
+  invalid,
   children,
   className,
-}: FieldProps): React.JSX.Element => (
-  <div className={cn('flex flex-col gap-1.5', className)}>
-    <label htmlFor={htmlFor} className="text-xs font-medium text-muted-foreground">
-      {label}
-    </label>
-    {children}
-    {error ? (
-      <p className="text-xs text-danger">{error}</p>
-    ) : hint ? (
-      <p className="text-xs text-subtle-foreground">{hint}</p>
-    ) : null}
-  </div>
-);
+}: TextFieldProps): React.JSX.Element {
+  return (
+    <UiField
+      name={name}
+      disabled={disabled}
+      invalid={error ? true : invalid}
+      className={['field', className].filter(Boolean).join(' ')}
+    >
+      <FieldLabel className="field-label">{label}</FieldLabel>
+      {children}
+      {error ? (
+        <p className="field-hint text-danger">{error}</p>
+      ) : hint ? (
+        <FieldDescription className="field-hint">{hint}</FieldDescription>
+      ) : null}
+    </UiField>
+  );
+}
+
+export { InputClear, InputGroup };

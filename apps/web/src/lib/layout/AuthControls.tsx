@@ -1,8 +1,10 @@
 /** Sign in / sign out / account identity — the session gating in the top bar. */
 
+import { useRouterState } from '@tanstack/react-router';
 import { useSelector } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
 import { LogOut } from 'lucide-react';
+import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { logout, useAuthState, useCanWrite, useShouldOfferLogin } from '../auth-store';
 import { AppLink } from './AppLink';
@@ -25,11 +27,18 @@ export const AuthControls = (): React.JSX.Element => {
   const canWrite = useCanWrite();
   const offerLogin = useShouldOfferLogin();
   const signingOut = useSelector(signingOutStore, (value) => value);
+  /*
+   * The header's Sign in is suppressed on /login itself. Two identical filled
+   * buttons on one screen — the header's and the card's "Continue with Google" —
+   * split the hierarchy and make the visitor compare them instead of pressing
+   * the one that explains what happens next.
+   */
+  const onLoginPage = useRouterState({ select: (s) => s.location.pathname === LOGIN_HREF });
 
   if (state.kind === 'unknown') {
     return (
       <span
-        className="inline-block size-6 animate-pulse rounded-full bg-surface-hover"
+        className="skeleton inline-block size-6 rounded-full"
         role="status"
         aria-label="Checking session"
       />
@@ -44,7 +53,7 @@ export const AuthControls = (): React.JSX.Element => {
         <div className="flex items-center gap-1.5" title={state.email}>
           {state.avatarUrl ? (
             <img
-              className="size-6 rounded-full border border-border object-cover"
+              className="size-6 rounded-full border border-hairline object-cover"
               src={state.avatarUrl}
               alt=""
               width={24}
@@ -53,31 +62,30 @@ export const AuthControls = (): React.JSX.Element => {
             />
           ) : (
             <span
-              className="flex size-6 items-center justify-center rounded-full bg-primary-soft text-[0.6875rem] font-semibold text-primary"
+              className="flex size-6 items-center justify-center rounded-full bg-brand-soft text-[0.6875rem] font-semibold text-brand"
               aria-hidden="true"
             >
               {initialOf(label)}
             </span>
           )}
-          <span className="hidden max-w-32 truncate text-[0.8125rem] font-medium text-foreground sm:inline">
+          <span className="hidden max-w-32 truncate text-[0.8125rem] font-medium text-ink sm:inline">
             {label}
           </span>
         </div>
       ) : null}
 
-      {!canWrite ? (
-        <span className="rounded-md border border-border px-1.5 py-0.5 text-[0.6875rem] font-medium text-subtle-foreground">
-          read-only
-        </span>
-      ) : null}
+      {/*
+        Only for a signed-in account that cannot write — a member with no
+        workspace. A signed-out visitor is not "read-only": they have no
+        identity to be restricted, and on the public home they can in fact
+        upload, so the badge contradicted the page it sat above.
+      */}
+      {state.kind === 'signed-in' && !canWrite ? <Badge tone="outline">read-only</Badge> : null}
 
-      {offerLogin ? (
-        <AppLink
-          to={LOGIN_HREF}
-          className="inline-flex h-8 items-center justify-center rounded-lg bg-primary px-2.5 text-[0.8125rem] font-medium text-primary-foreground shadow-card transition-colors hover:bg-primary-hover"
-        >
+      {offerLogin && !onLoginPage ? (
+        <Button variant="primary" size="sm" render={<AppLink to={LOGIN_HREF} />}>
           Sign in
-        </AppLink>
+        </Button>
       ) : null}
 
       {state.kind === 'signed-in' ? (
