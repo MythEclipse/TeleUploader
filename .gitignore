@@ -11,7 +11,7 @@ dist
 coverage
 *.lcov
 .env
-
+graphify-out/
 # logs
 logs
 _.log
