@@ -29,6 +29,7 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   FileArchive,
   FileAudio,
   FileCode,
@@ -55,6 +56,7 @@ import {
   TableWrap,
 } from '../components/ui/table';
 import { displayKey, displayPrefix, formatDate, formatSize } from './format';
+import { mediaPreviewKind } from './media-preview';
 import type { ObjectSummary } from './types';
 
 export { displayKey, displayPrefix } from './format';
@@ -250,6 +252,7 @@ export interface ObjectTableProps {
   readonly pendingKey: string | null;
   readonly copiedKey: string | null;
   readonly onEnterPrefix: (prefix: string) => void;
+  readonly onPreview: (object: ObjectSummary) => void;
   readonly onDelete: (object: ObjectSummary) => void;
   readonly onCopyLink: (object: ObjectSummary) => void;
   readonly downloadHref: (object: ObjectSummary) => string;
@@ -264,6 +267,7 @@ export function ObjectTable({
   pendingKey,
   copiedKey,
   onEnterPrefix,
+  onPreview,
   onDelete,
   onCopyLink,
   downloadHref,
@@ -316,6 +320,8 @@ export function ObjectTable({
             {objects.map((object) => {
               const busy = pendingKey === object.key;
               const copied = copiedKey === object.key;
+              const modifiedDate = formatDate(object.lastModified);
+              const previewKind = mediaPreviewKind(object);
 
               return (
                 <TableRow key={object.key} pending={busy}>
@@ -340,6 +346,9 @@ export function ObjectTable({
                             {object.key}
                           </p>
                         )}
+                        {modifiedDate ? (
+                          <p className="text-xs text-ink-soft sm:hidden">Modified {modifiedDate}</p>
+                        ) : null}
                       </div>
                     </div>
                   </TableCell>
@@ -351,6 +360,16 @@ export function ObjectTable({
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center justify-end gap-0.5">
+                      {previewKind ? (
+                        <Button
+                          variant="ghost"
+                          size="iconSm"
+                          onClick={() => onPreview(object)}
+                          aria-label={`Preview ${object.fileName}`}
+                          title="Preview"
+                          icon={<Eye />}
+                        />
+                      ) : null}
                       <Button
                         variant="ghost"
                         size="iconSm"

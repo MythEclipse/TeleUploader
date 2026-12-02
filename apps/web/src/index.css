@@ -714,6 +714,58 @@
     box-shadow: var(--shadow-float);
   }
 
+  .media-preview-dialog {
+    width: min(70rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: hidden;
+  }
+
+  .media-preview-header {
+    padding: 1rem 1.25rem 0.75rem;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .media-preview-header .media-preview-title {
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .media-preview-header .media-preview-description {
+    padding: 0.25rem 0 0;
+  }
+
+  .media-preview-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 8rem;
+    max-height: calc(100dvh - 12rem);
+    margin: 1rem;
+    overflow: auto;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--panel-inset);
+  }
+
+  .media-preview-image,
+  .media-preview-video {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100dvh - 16rem);
+    object-fit: contain;
+  }
+
+  .media-preview-audio {
+    width: min(100%, 36rem);
+    padding: 1.5rem;
+  }
+
+  .media-preview-note {
+    margin: -0.5rem 1rem 1rem;
+    color: var(--ink-faint);
+    font-size: 0.75rem;
+  }
+
   .dialog-title {
     padding: 1rem 1.25rem 0;
     color: var(--ink);

@@ -59,6 +59,9 @@ import {
   NoticeBanner,
   ObjectTable,
 } from './components';
+import { type FileSort, filterFileListing } from './file-listing';
+import { mediaPreviewKind } from './media-preview';
+import { MediaPreviewDialog } from './media-preview-dialog';
 import { asPrefix } from './prefix';
 import { objectListQuery } from './queries';
 import { keys } from './query-keys';
@@ -80,7 +83,11 @@ interface BrowserUiState {
   readonly confirming: ObjectSummary | null;
   readonly pendingKey: string | null;
   readonly copiedKey: string | null;
+  readonly previewing: ObjectSummary | null;
+  readonly previewFailed: boolean;
   readonly uploads: readonly UploadSlot[];
+  readonly searchTerm: string;
+  readonly sort: FileSort;
 }
 
 const INITIAL_UI: BrowserUiState = {
@@ -88,10 +95,15 @@ const INITIAL_UI: BrowserUiState = {
   confirming: null,
   pendingKey: null,
   copiedKey: null,
+  previewing: null,
+  previewFailed: false,
   uploads: [],
+  searchTerm: '',
+  sort: 'name',
 };
 
 const browserStore = new Store<BrowserUiState>(INITIAL_UI);
+let uploadSequence = 0;
 
 const patchUi = (change: Partial<BrowserUiState>): void => {
   browserStore.setState((state) => ({ ...state, ...change }));
@@ -146,13 +158,18 @@ export function FileBrowser({
   const confirming = useSelector(browserStore, (state) => state.confirming);
   const pendingKey = useSelector(browserStore, (state) => state.pendingKey);
   const copiedKey = useSelector(browserStore, (state) => state.copiedKey);
+  const previewing = useSelector(browserStore, (state) => state.previewing);
+  const previewFailed = useSelector(browserStore, (state) => state.previewFailed);
   const uploads = useSelector(browserStore, (state) => state.uploads);
+  const searchTerm = useSelector(browserStore, (state) => state.searchTerm);
+  const sort = useSelector(browserStore, (state) => state.sort);
 
   const listing = useQuery(objectListQuery({ orgSlug }, bucket, prefix, MAX_KEYS));
 
   const navigateDebounced = new Debouncer(
     (next: string) => {
       if (next === prefix) return;
+      patchUi({ searchTerm: '', previewing: null, previewFailed: false });
       onNavigate({ prefix: next });
     },
     { wait: 300 },
@@ -223,7 +240,7 @@ export function FileBrowser({
     }
 
     const slots: UploadSlot[] = files.map((file) => ({
-      id: `${file.name}-${file.size}-${file.lastModified}`,
+      id: `upload-${uploadSequence++}`,
       name: file.name,
       loaded: 0,
       total: file.size,
@@ -289,9 +306,12 @@ export function FileBrowser({
 
   const objects = listing.data?.objects ?? [];
   const prefixes = listing.data?.prefixes ?? [];
+  const visible = filterFileListing({ objects, prefixes, prefix, search: searchTerm, sort });
 
   const mayBeTruncated = objects.length + prefixes.length >= MAX_KEYS;
   const hasRows = objects.length > 0 || prefixes.length > 0;
+  const hasVisibleRows = visible.objects.length > 0 || visible.prefixes.length > 0;
+  const previewKind = previewing ? mediaPreviewKind(previewing) : null;
 
   return (
     <section aria-labelledby="files-heading">
@@ -302,9 +322,17 @@ export function FileBrowser({
       {notice ? <NoticeBanner notice={notice} onDismiss={() => patchUi({ notice: null })} /> : null}
 
       {listing.isError ? (
-        <p className="callout callout--danger mb-4" role="alert">
-          {describeApiError(listing.error)}
-        </p>
+        <div className="callout callout--danger mb-4" role="alert">
+          <span className="min-w-0 flex-1">{describeApiError(listing.error)}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={listing.isFetching}
+            onClick={() => void listing.refetch()}
+          >
+            {listing.isFetching ? 'Retrying…' : 'Try again'}
+          </Button>
+        </div>
       ) : null}
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -315,12 +343,15 @@ export function FileBrowser({
           />
           <Input
             type="text"
+            key={prefix}
             defaultValue={prefix}
             spellCheck={false}
             autoComplete="off"
-            placeholder="Filter by prefix, e.g. images/2026/"
-            aria-label="Filter by object key prefix"
-            onValueChange={(next) => navigateDebounced.maybeExecute(asPrefix(next))}
+            placeholder="Go to folder, e.g. images/2026/"
+            aria-label="Go to folder by object key prefix"
+            onValueChange={(next) => {
+              navigateDebounced.maybeExecute(asPrefix(next));
+            }}
             className="pl-8.5"
           />
           {prefix ? (
@@ -329,6 +360,7 @@ export function FileBrowser({
               aria-label="Clear prefix filter"
               onClick={() => {
                 navigateDebounced.cancel();
+                patchUi({ searchTerm: '', previewing: null, previewFailed: false });
                 onNavigate({ prefix: '' });
               }}
               className="absolute right-1.5 top-1/2 z-1 -translate-y-1/2 rounded p-1 text-ink-faint transition-colors hover:bg-panel-hover hover:text-ink"
@@ -355,6 +387,7 @@ export function FileBrowser({
             onValueChange={(next) => {
               if (!next || next === bucket) return;
               navigateDebounced.cancel();
+              patchUi({ searchTerm: '', previewing: null, previewFailed: false });
               onNavigate({ bucket: next, prefix: '' });
             }}
           >
@@ -399,9 +432,73 @@ export function FileBrowser({
         prefix={prefix}
         onNavigate={(next) => {
           navigateDebounced.cancel();
+          patchUi({ searchTerm: '', previewing: null, previewFailed: false });
           onNavigate({ prefix: next });
         }}
       />
+
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-52">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 z-1 size-4 -translate-y-1/2 text-ink-faint"
+            aria-hidden="true"
+          />
+          <Input
+            type="search"
+            value={searchTerm}
+            placeholder="Search this folder…"
+            aria-label="Search files and folders in this folder"
+            onValueChange={(next) => patchUi({ searchTerm: next })}
+            className="pl-8.5 pr-8"
+          />
+          {searchTerm ? (
+            <button
+              type="button"
+              aria-label="Clear file search"
+              onClick={() => patchUi({ searchTerm: '' })}
+              className="absolute right-1.5 top-1/2 z-1 -translate-y-1/2 rounded p-1 text-ink-faint transition-colors hover:bg-panel-hover hover:text-ink"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+
+        <Select
+          value={sort}
+          items={[
+            { value: 'name', label: 'Name (A–Z)' },
+            { value: 'modified', label: 'Recently modified' },
+            { value: 'size', label: 'Largest first' },
+          ]}
+          onValueChange={(next) => {
+            if (next === 'name' || next === 'modified' || next === 'size') {
+              patchUi({ sort: next });
+            }
+          }}
+        >
+          <SelectTrigger aria-label="Sort files" className="w-48">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="popup-surface">
+            <SelectItem value="name" className="popup-item">
+              Name (A–Z)
+            </SelectItem>
+            <SelectItem value="modified" className="popup-item">
+              Recently modified
+            </SelectItem>
+            <SelectItem value="size" className="popup-item">
+              Largest first
+            </SelectItem>
+          </SelectContent>
+        </Select>
+
+        <p className="basis-full text-xs text-ink-soft sm:basis-auto sm:ml-auto" aria-live="polite">
+          {searchTerm
+            ? `${visible.objects.length + visible.prefixes.length} of ${objects.length + prefixes.length} items`
+            : `${objects.length + prefixes.length} items`}
+          {listing.isFetching && hasRows ? ' · Updating…' : ''}
+        </p>
+      </div>
 
       {mayBeTruncated ? (
         <div className="callout callout--warning mb-4">
@@ -415,7 +512,7 @@ export function FileBrowser({
 
       {listing.isPending && !hasRows ? <ListingSkeleton /> : null}
 
-      {!hasRows && !listing.isPending ? (
+      {!hasRows && !listing.isPending && !listing.isError ? (
         <div className="panel">
           <EmptyState
             icon={<FolderOpen className="size-5" />}
@@ -434,23 +531,40 @@ export function FileBrowser({
         </div>
       ) : null}
 
-      {hasRows ? (
+      {hasRows && hasVisibleRows ? (
         <ObjectTable
-          objects={objects}
-          prefixes={prefixes}
+          objects={visible.objects}
+          prefixes={visible.prefixes}
           prefix={prefix}
           bucket={bucket}
           canWrite={canWrite}
           pendingKey={pendingKey}
           copiedKey={copiedKey}
+          onPreview={(object) => patchUi({ previewing: object, previewFailed: false })}
           onEnterPrefix={(next) => {
             navigateDebounced.cancel();
+            patchUi({ searchTerm: '', previewing: null, previewFailed: false });
             onNavigate({ prefix: next });
           }}
           onDelete={(object) => patchUi({ confirming: object })}
           onCopyLink={(object) => void copyLink(object)}
           downloadHref={(object) => downloadUrlOf(bucket, object.key, orgSlug)}
         />
+      ) : null}
+
+      {hasRows && !hasVisibleRows ? (
+        <div className="panel">
+          <EmptyState
+            icon={<Search className="size-5" />}
+            title="No matching files or folders"
+            description={`Nothing in this folder matches “${searchTerm.trim()}”.`}
+            action={
+              <Button size="sm" variant="secondary" onClick={() => patchUi({ searchTerm: '' })}>
+                Clear search
+              </Button>
+            }
+          />
+        </div>
       ) : null}
 
       {canWrite ? (
@@ -478,6 +592,17 @@ export function FileBrowser({
             </span>
           </FileInputDropzone>
         </FileInput>
+      ) : null}
+
+      {previewing && previewKind ? (
+        <MediaPreviewDialog
+          object={previewing}
+          kind={previewKind}
+          downloadHref={downloadUrlOf(bucket, previewing.key, orgSlug)}
+          failed={previewFailed}
+          onError={() => patchUi({ previewFailed: true })}
+          onClose={() => patchUi({ previewing: null, previewFailed: false })}
+        />
       ) : null}
 
       <UploadPanel slots={uploads} onDismiss={() => patchUi({ uploads: [] })} />

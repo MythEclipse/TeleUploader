@@ -53,7 +53,9 @@ function BucketRoute(): React.JSX.Element {
   const canWrite = useCanWrite();
 
   const buckets = useQuery(bucketsQuery({ orgSlug }));
-  const bucketRows = buckets.data?.buckets ?? [];
+  const bucketRows = [...(buckets.data?.buckets ?? [])].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+  );
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-6 sm:px-6">
