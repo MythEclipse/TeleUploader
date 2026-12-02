@@ -329,9 +329,27 @@ export function ObjectTable({
                     <div className="flex items-center gap-3">
                       <FileTypeIcon mimeType={object.mimeType} />
                       <div className="min-w-0">
-                        <p className="truncate font-medium text-ink" title={object.key}>
-                          {displayKey(object.key, prefix)}
-                        </p>
+                        {/*
+                          A row that can be opened should be openable by
+                          clicking what it is called. The eye button in the
+                          actions column stays — it is what a screen reader and
+                          a touch user find first — but the name is the target
+                          people actually aim at.
+                        */}
+                        {previewKind ? (
+                          <button
+                            type="button"
+                            className="block max-w-full truncate text-left font-medium text-ink hover:text-brand hover:underline"
+                            title={`Preview ${object.fileName}`}
+                            onClick={() => onPreview(object)}
+                          >
+                            {displayKey(object.key, prefix)}
+                          </button>
+                        ) : (
+                          <p className="truncate font-medium text-ink" title={object.key}>
+                            {displayKey(object.key, prefix)}
+                          </p>
+                        )}
                         {/*
                           The full key, only when it says something the line
                           above does not. At the bucket root `displayKey` returns

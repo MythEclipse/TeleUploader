@@ -721,8 +721,22 @@
   }
 
   .media-preview-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
     padding: 1rem 1.25rem 0.75rem;
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .media-preview-heading {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .media-preview-steps {
+    display: flex;
+    flex-shrink: 0;
+    gap: 0.125rem;
   }
 
   .media-preview-header .media-preview-title {

@@ -2,21 +2,10 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { ArrowRight, Copy, Download, Files, ShieldCheck, Zap } from 'lucide-react';
+import { ArrowRight, Files, ShieldCheck, Zap } from 'lucide-react';
 import { Button } from '../components/ui/button';
-import {
-  Table,
-  TableBody,
-  TableCaption,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableWrap,
-} from '../components/ui/table';
 import { useAuthState } from '../lib/auth-store';
-import { EmptyState, FileTypeIcon } from '../lib/components';
-import { formatDate, formatMime, formatSize } from '../lib/format';
+import { PublicFileTable } from '../lib/public-file-table';
 import { publicFilesQuery } from '../lib/queries';
 import { QuickUpload } from '../lib/quick-upload';
 
@@ -124,111 +113,7 @@ function PublicHomeRoute(): React.JSX.Element {
         </div>
 
         <div className="panel overflow-hidden">
-          {query.isPending ? (
-            <div className="space-y-2 p-3" aria-hidden="true">
-              {[0, 1, 2].map((row) => (
-                <div key={row} className="flex items-center gap-3 px-1 py-2.5">
-                  <div className="skeleton size-8 rounded-lg" />
-                  <div className="skeleton h-3 w-1/3" />
-                  <div className="skeleton ml-auto h-3 w-16" />
-                </div>
-              ))}
-            </div>
-          ) : files.length === 0 ? (
-            <EmptyState
-              icon={<Files className="size-5" />}
-              title="No public files yet"
-              description="Nothing has been shared publicly on this deployment."
-            />
-          ) : (
-            <TableWrap>
-              <Table>
-                <TableCaption>Publicly shared files</TableCaption>
-                <TableHeader>
-                  <TableRow>
-                    {/*
-                      Widths are declared, not left to the browser. With every
-                      cell auto-sized the name column — the one that actually
-                      needs the room — collapsed to its smallest truncated
-                      width while Size and Shared took 200px+ each for four
-                      characters. `w-full` on the name plus `w-px` on the rest
-                      gives the name every spare pixel and shrinks the others to
-                      their content.
-                    */}
-                    <TableHead className="w-full">Name</TableHead>
-                    <TableHead className="w-px text-right">Size</TableHead>
-                    <TableHead className="hidden w-px sm:table-cell">Type</TableHead>
-                    <TableHead className="hidden w-px sm:table-cell">Shared</TableHead>
-                    <TableHead className="w-px text-right">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {files.map((file) => (
-                    <TableRow key={file.public_id}>
-                      <TableCell className="max-w-0">
-                        <div className="flex items-center gap-3">
-                          <FileTypeIcon mimeType={file.mime_type} />
-                          <span className="truncate font-medium text-ink" title={file.file_name}>
-                            {file.file_name}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="tabular whitespace-nowrap text-right text-ink-soft">
-                        {formatSize(file.size_bytes)}
-                      </TableCell>
-                      <TableCell className="hidden whitespace-nowrap text-ink-soft sm:table-cell">
-                        {/*
-                          The MIME type, NOT `file_type`.
-                          `file_type` is the Telegram send classification
-                          (`document`, `photo`, `video`, …) and it is `document`
-                          for almost every upload now that GIFs and images are
-                          deliberately sent as documents so Telegram stops
-                          re-encoding them. Showing it here made every row read
-                          "document", which tells the user nothing. The MIME type
-                          is what actually distinguishes a GIF from a PDF.
-                        */}
-                        {formatMime(file.mime_type)}
-                      </TableCell>
-                      <TableCell className="hidden whitespace-nowrap text-ink-soft sm:table-cell">
-                        {formatDate(file.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-end gap-0.5">
-                          <Button
-                            variant="ghost"
-                            size="iconSm"
-                            onClick={() => {
-                              void navigator.clipboard.writeText(file.download_url);
-                            }}
-                            aria-label={`Copy link for ${file.file_name}`}
-                            title="Copy direct link"
-                            icon={<Copy />}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="iconSm"
-                            render={
-                              <a
-                                href={file.download_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                download={file.file_name}
-                              />
-                            }
-                            aria-label={`Download ${file.file_name}`}
-                            title="Download"
-                            icon={<Download />}
-                          />
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableWrap>
-          )}
+          <PublicFileTable files={files} loading={query.isPending} />
 
           {data?.next_cursor ? (
             <div className="flex justify-end border-t border-hairline bg-panel-inset px-4 py-3">

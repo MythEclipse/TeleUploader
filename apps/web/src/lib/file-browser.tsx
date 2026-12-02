@@ -60,7 +60,7 @@ import {
   ObjectTable,
 } from './components';
 import { type FileSort, filterFileListing } from './file-listing';
-import { mediaPreviewKind } from './media-preview';
+import { mediaPreviewKind, previewSubjectOfObject, stepIndex } from './media-preview';
 import { MediaPreviewDialog } from './media-preview-dialog';
 import { asPrefix } from './prefix';
 import { objectListQuery } from './queries';
@@ -83,7 +83,16 @@ interface BrowserUiState {
   readonly confirming: ObjectSummary | null;
   readonly pendingKey: string | null;
   readonly copiedKey: string | null;
-  readonly previewing: ObjectSummary | null;
+  /**
+   * The key being previewed, not the object.
+   *
+   * A key survives a refetch; a captured `ObjectSummary` would go stale the
+   * moment the listing invalidates. It is also what the arrows step through —
+   * the dialog's position is an index into the current listing, and storing the
+   * index instead would point at the wrong file as soon as a sort or a filter
+   * reorders the rows underneath it.
+   */
+  readonly previewKey: string | null;
   readonly previewFailed: boolean;
   readonly uploads: readonly UploadSlot[];
   readonly searchTerm: string;
@@ -95,7 +104,7 @@ const INITIAL_UI: BrowserUiState = {
   confirming: null,
   pendingKey: null,
   copiedKey: null,
-  previewing: null,
+  previewKey: null,
   previewFailed: false,
   uploads: [],
   searchTerm: '',
@@ -158,7 +167,7 @@ export function FileBrowser({
   const confirming = useSelector(browserStore, (state) => state.confirming);
   const pendingKey = useSelector(browserStore, (state) => state.pendingKey);
   const copiedKey = useSelector(browserStore, (state) => state.copiedKey);
-  const previewing = useSelector(browserStore, (state) => state.previewing);
+  const previewKey = useSelector(browserStore, (state) => state.previewKey);
   const previewFailed = useSelector(browserStore, (state) => state.previewFailed);
   const uploads = useSelector(browserStore, (state) => state.uploads);
   const searchTerm = useSelector(browserStore, (state) => state.searchTerm);
@@ -169,7 +178,7 @@ export function FileBrowser({
   const navigateDebounced = new Debouncer(
     (next: string) => {
       if (next === prefix) return;
-      patchUi({ searchTerm: '', previewing: null, previewFailed: false });
+      patchUi({ searchTerm: '', previewKey: null, previewFailed: false });
       onNavigate({ prefix: next });
     },
     { wait: 300 },
@@ -311,7 +320,22 @@ export function FileBrowser({
   const mayBeTruncated = objects.length + prefixes.length >= MAX_KEYS;
   const hasRows = objects.length > 0 || prefixes.length > 0;
   const hasVisibleRows = visible.objects.length > 0 || visible.prefixes.length > 0;
+
+  /*
+    The preview set is the rows the table is showing, filtered to what the
+    dialog can actually render. Stepping into a PDF would open a dialog with no
+    body, so the arrows walk only the playable files — the same rule that
+    decides whether a row gets a Preview button at all.
+  */
+  const previewable = visible.objects.filter((object) => mediaPreviewKind(object) !== null);
+  const previewIndex =
+    previewKey === null ? -1 : previewable.findIndex((o) => o.key === previewKey);
+  const previewing = previewIndex === -1 ? null : (previewable[previewIndex] ?? null);
   const previewKind = previewing ? mediaPreviewKind(previewing) : null;
+  const stepPreview = (delta: number): void => {
+    const next = previewable[stepIndex(previewIndex, delta, previewable.length)];
+    patchUi({ previewKey: next?.key ?? null, previewFailed: false });
+  };
 
   return (
     <section aria-labelledby="files-heading">
@@ -360,7 +384,7 @@ export function FileBrowser({
               aria-label="Clear prefix filter"
               onClick={() => {
                 navigateDebounced.cancel();
-                patchUi({ searchTerm: '', previewing: null, previewFailed: false });
+                patchUi({ searchTerm: '', previewKey: null, previewFailed: false });
                 onNavigate({ prefix: '' });
               }}
               className="absolute right-1.5 top-1/2 z-1 -translate-y-1/2 rounded p-1 text-ink-faint transition-colors hover:bg-panel-hover hover:text-ink"
@@ -387,7 +411,7 @@ export function FileBrowser({
             onValueChange={(next) => {
               if (!next || next === bucket) return;
               navigateDebounced.cancel();
-              patchUi({ searchTerm: '', previewing: null, previewFailed: false });
+              patchUi({ searchTerm: '', previewKey: null, previewFailed: false });
               onNavigate({ bucket: next, prefix: '' });
             }}
           >
@@ -432,7 +456,7 @@ export function FileBrowser({
         prefix={prefix}
         onNavigate={(next) => {
           navigateDebounced.cancel();
-          patchUi({ searchTerm: '', previewing: null, previewFailed: false });
+          patchUi({ searchTerm: '', previewKey: null, previewFailed: false });
           onNavigate({ prefix: next });
         }}
       />
@@ -448,7 +472,15 @@ export function FileBrowser({
             value={searchTerm}
             placeholder="Search this folder…"
             aria-label="Search files and folders in this folder"
-            onValueChange={(next) => patchUi({ searchTerm: next })}
+            /*
+              The search narrows the set the preview arrows step through, so a
+              preview left open would point into a set that no longer contains
+              it — and then reappear when the term is cleared. Closing it here
+              keeps the dialog and the table describing the same list.
+            */
+            onValueChange={(next) =>
+              patchUi({ searchTerm: next, previewKey: null, previewFailed: false })
+            }
             className="pl-8.5 pr-8"
           />
           {searchTerm ? (
@@ -540,10 +572,10 @@ export function FileBrowser({
           canWrite={canWrite}
           pendingKey={pendingKey}
           copiedKey={copiedKey}
-          onPreview={(object) => patchUi({ previewing: object, previewFailed: false })}
+          onPreview={(object) => patchUi({ previewKey: object.key, previewFailed: false })}
           onEnterPrefix={(next) => {
             navigateDebounced.cancel();
-            patchUi({ searchTerm: '', previewing: null, previewFailed: false });
+            patchUi({ searchTerm: '', previewKey: null, previewFailed: false });
             onNavigate({ prefix: next });
           }}
           onDelete={(object) => patchUi({ confirming: object })}
@@ -596,12 +628,17 @@ export function FileBrowser({
 
       {previewing && previewKind ? (
         <MediaPreviewDialog
-          object={previewing}
+          subject={previewSubjectOfObject(
+            previewing,
+            downloadUrlOf(bucket, previewing.key, orgSlug),
+          )}
           kind={previewKind}
-          downloadHref={downloadUrlOf(bucket, previewing.key, orgSlug)}
+          position={{ index: Math.max(previewIndex, 0), total: previewable.length }}
           failed={previewFailed}
           onError={() => patchUi({ previewFailed: true })}
-          onClose={() => patchUi({ previewing: null, previewFailed: false })}
+          onPrevious={() => stepPreview(-1)}
+          onNext={() => stepPreview(1)}
+          onClose={() => patchUi({ previewKey: null, previewFailed: false })}
         />
       ) : null}
 
