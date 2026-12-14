@@ -1,6 +1,6 @@
 {
 	"name": "filedrop",
-	"version": "1.19.1",
+	"version": "1.20.0",
 	"description": "Telegram file uploader backend",
 	"type": "module",
 	"private": true,
