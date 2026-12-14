@@ -31,7 +31,7 @@
 // re-run: when the newest commit already carries exactly the bump this range
 // asks for, the script exits 0 instead of bumping a second time.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -332,8 +332,77 @@ function main() {
 		if (entry.changed) writeFileSync(resolve(projectRoot, entry.file), entry.updated);
 	}
 
+	// REFRESH Cargo.lock IN THE SAME COMMIT.
+	//
+	// Cargo.lock records the crate's own version in its `[[package]] name =
+	// "teleuploader"` entry. Editing Cargo.toml without regenerating it leaves the
+	// lockfile describing the PREVIOUS release, and `cargo build --locked` then fails
+	// with "cannot update the lock file because --locked was passed to prevent this".
+	// That is exactly how the deploy job broke: the bump commit changed Cargo.toml and
+	// shipped a stale lockfile, so every CI build refused to resolve.
+	//
+	// `cargo update --workspace` rewrites only the workspace members' own versions and
+	// leaves every dependency pin alone — `cargo update` without it would bump the whole
+	// dependency graph, which is a different change and not this script's job.
+	if (written.includes("Cargo.toml")) {
+		const lockPath = resolve(projectRoot, "Cargo.lock");
+		if (existsSync(lockPath)) {
+			const lockBefore = readFileSync(lockPath, "utf8");
+			try {
+				execFileSync("cargo", ["update", "--workspace", "--offline"], {
+					cwd: projectRoot,
+					stdio: ["ignore", "ignore", "inherit"],
+				});
+			} catch {
+				// --offline fails when the registry cache is cold. Retry with the network,
+				// because a stale lockfile is worse than a fetch.
+				execFileSync("cargo", ["update", "--workspace"], {
+					cwd: projectRoot,
+					stdio: ["ignore", "ignore", "inherit"],
+				});
+			}
+			const lockAfter = readFileSync(lockPath, "utf8");
+			if (lockAfter !== lockBefore) {
+				// Prove the only change is our own version. A dependency moved by accident
+				// is a supply-chain change smuggled into a version bump.
+				const before = lockBefore.split("\n");
+				const after = lockAfter.split("\n");
+				if (before.length !== after.length) {
+					throw new Error("Cargo.lock changed shape, not just the crate version");
+				}
+				// The lockfile's self-entry is
+				//     [[package]]
+				//     name = "teleuploader"
+				//     version = "x.y.z"
+				// so the only line that may move is that version, and only to the new one.
+				// `cargo update --workspace` rewrites exactly that and leaves every
+				// dependency pin alone; anything else it touched is a change this script
+				// must not smuggle into a version bump.
+				// Compare the NEW value at each changed index: the line that moved is the
+				// version inside the lockfile's own `[[package]] name = "teleuploader"` entry,
+				// and it must now read the target.
+				const changedIndexes = before
+					.map((line, index) => (line !== after[index] ? index : -1))
+					.filter((index) => index !== -1);
+				const expectedLine = `version = "${target}"`;
+				const landed = changedIndexes.map((index) => after[index].trim());
+				if (landed.length !== 1 || landed[0] !== expectedLine) {
+					throw new Error(
+						`Cargo.lock changed ${landed.length} line(s) (${JSON.stringify(landed)}); ` +
+							`expected exactly one, ${JSON.stringify(expectedLine)}`,
+					);
+				}
+				written.push("Cargo.lock");
+				console.log(`[bump]   Cargo.lock (crate version only)`);
+			}
+		}
+	}
+
+	// The denominator is the MANIFEST count, not `written.length`: Cargo.lock is part of
+	// the bump but it is not a manifest, and counting it produced "4/3 manifest(s)".
+	const manifestWrites = written.filter((file) => manifests.includes(file));
 	console.log(
-		`[bump] ${current} -> ${target} (${kind}) — ${written.length}/${manifests.length} manifest(s)`
+		`[bump] ${current} -> ${target} (${kind}) — ${manifestWrites.length}/${manifests.length} manifest(s)`
 	);
 	for (const file of written) console.log(`[bump]   ${file}`);
 	console.log(`[bump] ${subjects.length} pending commit(s), ${files.length} changed file(s) vs ${base}`);
@@ -343,7 +412,9 @@ function main() {
 	// pre-push: the push is already in flight, so a version left in the working
 	// tree ships as the OLD number and stays behind as dirt that the next push
 	// bumps again from the stale base. An unstaged bump is an unshipped bump.
-	execFileSync("git", ["add", ...manifests], {
+	// `written` rather than `manifests`: Cargo.lock is part of the bump when Cargo.toml
+	// moved, and leaving it unstaged is what shipped a stale lockfile to CI.
+	execFileSync("git", ["add", ...new Set([...manifests, ...written])], {
 		cwd: projectRoot,
 		stdio: ["ignore", "ignore", "inherit"],
 	});
