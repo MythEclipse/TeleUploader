@@ -415,6 +415,42 @@ as_root chmod +x "$DIST_DIR/teleuploader.new"
 as_root mv -f "$DIST_DIR/teleuploader.new" "$DIST_DIR/teleuploader"
 say "installed teleuploader"
 
+# THE UNIT DOES NOT EXEC THE BINARY DIRECTLY.
+#
+# ExecStart is:
+#     /usr/local/bin/bws-exec teleuploader /opt/teleuploader/bin/teleuploader
+# and that last path is a SHELL SCRIPT. On the first Rust deploy it still held the Node
+# launcher (`exec /usr/bin/node .../dist/index.js`), so the new binary was installed to
+# dist/ and never started: the unit restarted, ran Node, and served the OLD release while
+# this script reported success. The binary being present and the unit being active said
+# nothing about which implementation was running.
+#
+# So the launcher is part of the release now, written to the path the unit already names.
+# That means the unit file does not have to change — the switch from Node to Rust lives
+# entirely inside the artefact this deploy owns.
+#
+# WEB_DIST_PATH is set HERE rather than exported by this script: bws-exec builds the child
+# environment from the secret store and never sees a variable this shell exported, so an
+# export is not how a variable reaches the process.
+as_root mkdir -p "$DIST_DIR/bin"
+cat > "/tmp/${APP_NAME}-launcher" <<LAUNCHER
+#!/bin/sh
+# TeleUploader launcher — written by deploy.sh on every release. Do not edit by hand:
+# the next deploy overwrites it.
+#
+# The systemd unit execs this path, so this file decides which implementation runs.
+# It sets WEB_DIST_PATH because the process environment is assembled by bws-exec from
+# the secret store, and a variable exported in the deploy shell never reaches it.
+set -eu
+export WEB_DIST_PATH="\${WEB_DIST_PATH:-$DIST_DIR/web}"
+exec "$DIST_DIR/teleuploader" "\$@"
+LAUNCHER
+as_root cp "/tmp/${APP_NAME}-launcher" "$DIST_DIR/bin/teleuploader.new"
+as_root chmod +x "$DIST_DIR/bin/teleuploader.new"
+as_root mv -f "$DIST_DIR/bin/teleuploader.new" "$DIST_DIR/bin/teleuploader"
+rm -f "/tmp/${APP_NAME}-launcher"
+say "installed bin/teleuploader launcher (execs the Rust binary, sets WEB_DIST_PATH)"
+
 # The migration SQL is swapped in as a whole directory for the same reason: a half-copied
 # set would make the migrator apply a truncated journal.
 if [ -d "$STAGE/sql" ]; then
@@ -456,14 +492,17 @@ if [ -d "$STAGE/web" ]; then
   # Exported AFTER the install above and BEFORE the restart, so the unit never
   # starts pointed at a directory that is not there yet. `$DIST_DIR` is exactly
   # where the `mv` above put it.
-  export WEB_DIST_PATH="$DIST_DIR/web"
-  say "WEB_DIST_PATH=$WEB_DIST_PATH"
+  # The launcher above already sets WEB_DIST_PATH for the unit. This variable exists so
+  # the probes below know whether a SPA was installed in THIS release; it is not how the
+  # variable reaches the process.
+  WEB_DIST_PATH="$DIST_DIR/web"
+  say "WEB_DIST_PATH=$WEB_DIST_PATH (set by the launcher)"
 else
-  # Rollback removed web/ because the previous release shipped none. The unit must
-  # not keep pointing at a directory that is no longer there — resolveSpaRoot()
-  # would warn on every boot and serve the API without the dashboard.
-  export WEB_DIST_PATH=""
-  say "no web/ in this release — WEB_DIST_PATH unset (backend-only)"
+  # No SPA in this release. The launcher still defaults to $DIST_DIR/web, which does not
+  # exist, and the server treats a missing path as "no dashboard" — the documented
+  # backend-only deployment.
+  WEB_DIST_PATH=""
+  say "no web/ in this release — backend-only"
 fi
 
 # ── Apply migrations (P5) ───────────────────────────────────────────────────
@@ -517,6 +556,17 @@ say "applying database migrations"
 MIGRATED=1
 as_root bws-exec "$MIGRATION_APP" -- "$DIST_DIR/teleuploader" migrate --sql-dir "$DIST_DIR/sql"
 
+# Prove the unit execs the launcher this deploy just wrote. Without this, a unit that
+# points somewhere else (the old bin/ wrapper running Node, or a binary path that moved)
+# starts successfully, serves the PREVIOUS release, and the health probes below only
+# discover it if the versions happen to differ. Naming the expectation here turns that
+# into one clear error at the right step.
+exec_start="$(as_root systemctl show -p ExecStart --value "$UNIT")"
+case "$exec_start" in
+  *"$DIST_DIR/bin/teleuploader"*) say "unit execs $DIST_DIR/bin/teleuploader" ;;
+  *) boom "the unit's ExecStart does not name $DIST_DIR/bin/teleuploader, so this deploy's binary would never run. ExecStart is: $exec_start" ;;
+esac
+
 say "restarting $UNIT"
 as_root systemctl restart "$UNIT"
 
@@ -539,27 +589,23 @@ if [ -n "$port" ]; then
   body="$(curl -fsS -m 5 --retry 15 --retry-delay 2 --retry-connrefused --retry-all-errors "$url")"
   say "health: $body"
 
-  # ── version probe — prove the NEW code is what is running ──────────────────
-  # /health returning 200 proves A process is alive, not that it is THIS release.
-  # The version it reports used to be read from a package.json on disk that this
-  # script never shipped: /opt/teleuploader/package.json was a leftover from an
-  # old manual install, still saying 1.0.0, so /health answered
-  # {"status":"ok","version":"1.0.0"} through every release up to 1.16.1 and no
-  # assertion noticed. The version is now baked into the bundle by
-  # scripts/build.mjs, so comparing it against the manifest here proves the
-  # artefact that is running was built from this tree.
-  #
-  # Only checked when a manifest is reachable; the deploy always runs from the
-  # repo root, so a missing one is itself a fault worth naming.
+  # ── version probe — prove the NEW binary is what is running ────────────────
+  # /health returning 200 proves A process is alive, not that it is THIS release. This is
+  # not hypothetical: the first Rust deploy installed the binary, restarted the unit, and
+  # the unit ran the old Node launcher — /health answered {"version":"1.23.0"} while the
+  # tree was 2.0.3. Comparing the reported version against the one in Cargo.toml is what
+  # makes that a failed deploy instead of a green one.
   reported_version="$(printf '%s' "$body" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
   if [ -n "$EXPECTED_VERSION" ] && [ -n "$reported_version" ]; then
     if [ "$reported_version" = "$EXPECTED_VERSION" ]; then
       say "version: $reported_version (matches the tree being deployed)"
     else
-      boom "/health reports version '$reported_version' but this tree is '$EXPECTED_VERSION'. The running bundle was NOT built from this tree — a stale package.json on the host or a stale dist/ would both do this. Refusing to call the deploy a success."
+      boom "/health reports version '$reported_version' but this tree is '$EXPECTED_VERSION'. The running process was NOT built from this tree — an old launcher in bin/ or a stale binary in dist/ would both do this. Refusing to call the deploy a success."
     fi
   else
-    say "WARNING: could not compare versions (expected='$EXPECTED_VERSION' reported='$reported_version')"
+    # Neither value being readable means the probe cannot prove anything, which is the
+    # same false green the missing-socket case was. Fail instead of warning.
+    boom "could not compare versions (expected='$EXPECTED_VERSION' reported='$reported_version'), so this deploy cannot be verified."
   fi
 
   # ── site root probe — the dashboard half of the deploy ─────────────────────
@@ -577,18 +623,11 @@ if [ -n "$port" ]; then
 
     # PROVE THE UNIT CAN SEE IT, not just this shell.
     #
-    # The export above lives in deploy.sh's own process. If the unit resolves its
-    # environment some other way — an EnvironmentFile, or a wrapper like bws-exec
-    # that builds the child env from a secret store — then `systemctl restart`
-    # starts a process that has never seen this variable, and every SPA route
-    # 404s while this script keeps reporting success. That is not hypothetical: it
-    # is exactly how the dashboard was broken on the production box, where the
-    # unit runs `bws-exec teleuploader …` and the only teleuploader_* keys in the
-    # store had no web_dist_path.
-    #
-    # A probe that curls the port cannot tell the difference, because the failure
-    # and the success look identical from the network. Reading the unit's actual
-    # environment CAN. So read it first, and fail with the fix named.
+    # The launcher sets WEB_DIST_PATH with an `export`, so the exec'd binary inherits it and
+    # it appears in /proc/<pid>/environ. Reading that is what proves the SPA path actually
+    # reached the process: a curl of `/` cannot tell the difference between a correct path
+    # and a missing one when both answer, and this check catches the case where the launcher
+    # and the install disagree.
     say "checking the unit's environment carries WEB_DIST_PATH"
     unit_env_dump=/proc/"${pid}"/environ
     if [ ! -r "$unit_env_dump" ]; then
@@ -597,7 +636,7 @@ if [ -n "$port" ]; then
       say "unit environment carries WEB_DIST_PATH (matches this release)"
     else
       say "unit environment does NOT carry WEB_DIST_PATH=${WEB_DIST_PATH}"
-      boom "the running unit has no WEB_DIST_PATH=${WEB_DIST_PATH}, so the dashboard would 404 at / after a SUCCESSFUL deploy. This script's export does not reach a unit that builds its own environment. Add the variable where the unit reads it — for a bws-exec unit that means a secret named after the app prefix (e.g. teleuploader_web_dist_path; bws-env only emits keys prefixed with the app name) — then restart and re-run."
+      boom "the running unit has no WEB_DIST_PATH=${WEB_DIST_PATH}, so the dashboard would 404 at / after a SUCCESSFUL deploy. The launcher in bin/teleuploader is what sets it; check that the unit execs $DIST_DIR/bin/teleuploader and that this deploy wrote the launcher."
     fi
 
     # -w writes the status and content-type AFTER the body, so both are captured
@@ -615,8 +654,12 @@ if [ -n "$port" ]; then
     say "site root probe skipped — no web/ in this release (backend-only)"
   fi
 else
-  # systemd already says active, but name the miss loudly instead of passing silently.
-  say "WARNING: no listening socket found for pid $pid — $HEALTH_PATH not probed"
+  # A missing socket means the process is up but nothing is listening — the service did
+  # not actually start serving. This used to be a WARNING, and that is exactly how the
+  # first Rust deploy reported success while the OLD Node process was still the one
+  # running: the probe found no socket, said so quietly, and the deploy passed. A deploy
+  # that cannot prove the service answers is not a successful deploy.
+  boom "no listening socket found for pid $pid — $HEALTH_PATH cannot be probed, so this deploy cannot be verified. The unit is active but not serving; check 'journalctl -u $UNIT -n 50'."
 fi
 
 # Rollback stays armed across the install, the migration AND the restart, and is
