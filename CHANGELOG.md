@@ -54,6 +54,12 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **web:** the root view uses minijinja's comment syntax. A `{{-- --}}` comment (Blade's
+  syntax, not minijinja's) shipped in `resources/views/app.html` and the engine read `{{` as
+  the start of a variable block, so every page answered 500 while `/health` stayed green and
+  the deploy's probe passed. `tests/root_view.rs` now parses the real file with the real
+  engine — the check that was missing, since `cargo test`, `npm run build` and the health
+  probe all passed on a template that could not render.
 * **web:** the bucket page rendered nothing. It destructured `objects.objects` and
   `objects.prefixes`, but `list_objects` returns `{ bucket, prefix, folders, files }`, so
   `files.length` threw on `undefined` for every signed-in visitor. The page now uses the
@@ -80,8 +86,9 @@ history, and the release sections below are reconstructed from it.
   already draws a dashed border, so the app's own `border-dashed` wrapper drew a second one
   inside it; and the library's `max-width: 24rem` left 384px of a 1232px card in use. The
   wrapper carries the tint only and `max-w-none` lifts the cap.
-* **web:** two `Select`/`Table` doc comments that cited a non-existent `index.html` now name
-  `resources/views/app.html`, the view that actually exists.
+* **web:** the dark-mode comment in `resources/css/app.css` names
+  `resources/views/app.html`, the view that actually exists. It cited `index.html`, a file
+  the repository does not have.
 
 * **rust:** a complete port of the backend to `laravel-rust` 0.3 — configuration sections,
   route groups, models, services and support modules in the Laravel-for-Rust layout rather
