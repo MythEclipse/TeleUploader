@@ -1,6 +1,6 @@
 {
   "name": "teleuploader",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "private": true,
   "description": "TeleUploader — an S3-compatible object store backed by Telegram. The backend is a Rust crate at the repository root; web/ is the dashboard SPA, an independent npm package.",
   "scripts": {
