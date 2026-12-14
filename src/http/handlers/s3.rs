@@ -1,27 +1,23 @@
 //! The S3 catch-all route.
 //!
-//! A thin adapter: it reads what the router gives it and hands the work to
-//! [`crate::http::s3::handle_s3`], which owns path parsing, authentication, and dispatch. The
-//! adapter exists so the route file names one function per surface, the way the framework's
-//! own routes do.
+//! A thin adapter: the router hands over the request and the container's services, and
+//! [`crate::http::s3::handle_s3`] owns path parsing, authentication, and dispatch.
+//!
+//! The services arrive as `Inject` extractors, which is how the framework resolves a
+//! container entry into a handler. Reading them from `request.extension()` — the first
+//! attempt — always returned `None`, because nothing ever put them there.
 
-use laravel::http::{Next, Request, Response};
+use laravel::http::{Request, Response};
+use laravel::prelude::Inject;
 
+use crate::config::TeleUploaderConfig;
 use crate::http::s3;
+use crate::services::telegram::BotPool;
 
 /// Every S3 request, whatever its method.
 ///
 /// The router captures the whole path as `{*path}`; the handler re-reads it from the URI
 /// because the S3 surface needs the undecoded form to verify the signature.
-pub async fn dispatch(request: Request) -> Response {
-    s3::handle_s3(request, None).await
-}
-
-/// A route that is deliberately not registered: the virtual-hosted entry point.
-///
-/// Kept because a virtual-hosted request resolves its bucket from the `Host` header, and
-/// that mapping lives in [`s3::handle_s3`]. Wiring it means resolving the bucket here from
-/// the configured `S3_VHOST_DOMAINS`.
-pub async fn dispatch_virtual_host(request: Request, _next: Next) -> Response {
-    s3::handle_s3(request, None).await
+pub async fn dispatch(config: Inject<TeleUploaderConfig>, pool: Inject<BotPool>, request: Request) -> Response {
+    s3::handle_s3(config, pool, request, None).await
 }

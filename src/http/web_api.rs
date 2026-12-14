@@ -22,6 +22,7 @@
 //! 401 there would make an open deployment serve nothing but denials.
 
 use laravel::http::{Json, Request, Response, StatusCode};
+use laravel::prelude::Inject;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -53,16 +54,17 @@ struct Scope {
 }
 
 /// `GET/POST/PUT/DELETE /api/v1/*`.
-pub async fn dispatch(request: Request) -> Response {
-    let config = match request.extension::<TeleUploaderConfig>() {
-        Some(config) => config.clone(),
-        None => {
-            return json_error(
-                "The application configuration is unavailable.",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-    };
+///
+/// `config` and `pool` arrive as `Inject` extractors: that is how the framework resolves a
+/// container service into a handler, and reading them off `request.extension()` always
+/// returned `None` because nothing ever put them there.
+pub async fn dispatch(
+    config: Inject<TeleUploaderConfig>,
+    pool: Inject<crate::services::telegram::BotPool>,
+    request: Request,
+) -> Response {
+    let config = config.clone();
+    let pool: std::sync::Arc<crate::services::telegram::BotPool> = pool.into();
 
     let pathname = request.uri().path().to_owned();
     let pathname = pathname.strip_prefix("/api/v1").unwrap_or(&pathname).to_owned();
@@ -113,13 +115,14 @@ pub async fn dispatch(request: Request) -> Response {
         }
     };
 
-    dispatch_with_scope(request, &config, &parts, &method, &scope, param).await
+    dispatch_with_scope(request, &config, &pool, &parts, &method, &scope, param).await
 }
 
 /// Dispatches against a resolved scope.
 async fn dispatch_with_scope(
     request: Request,
     config: &TeleUploaderConfig,
+    pool: &std::sync::Arc<crate::services::telegram::BotPool>,
     parts: &[String],
     method: &str,
     scope: &Scope,
@@ -268,13 +271,8 @@ async fn dispatch_with_scope(
 
     // ── POST /buckets/{name}/upload ──
     if parts.len() == 3 && parts[0] == "buckets" && parts[2] == "upload" && method == "POST" {
-        let pool = match request.extension::<std::sync::Arc<crate::services::telegram::BotPool>>() {
-            Some(pool) => std::sync::Arc::clone(pool),
-            None => return json_error("The bot pool is unavailable.", StatusCode::INTERNAL_SERVER_ERROR),
-        };
-
         return match crate::services::usage::upload_object(
-            &pool,
+            pool,
             organization_id,
             &parts[1],
             request,
@@ -308,12 +306,7 @@ async fn dispatch_with_scope(
     // ── GET /buckets/{name}/download/{key+} ──
     if parts.len() >= 4 && parts[0] == "buckets" && parts[2] == "download" && method == "GET" {
         let key = parts[3..].join("/");
-        let pool = match request.extension::<std::sync::Arc<crate::services::telegram::BotPool>>() {
-            Some(pool) => std::sync::Arc::clone(pool),
-            None => return json_error("The bot pool is unavailable.", StatusCode::INTERNAL_SERVER_ERROR),
-        };
-
-        return match crate::services::usage::download_object(&pool, organization_id, &parts[1], &key).await {
+        return match crate::services::usage::download_object(pool, organization_id, &parts[1], &key).await {
             Ok(response) => response,
             Err(error) => json_error(&error, StatusCode::NOT_FOUND),
         };

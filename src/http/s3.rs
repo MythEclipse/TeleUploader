@@ -21,6 +21,7 @@
 //!    bucket at all.
 
 use laravel::http::{Request, Response, StatusCode};
+use laravel::prelude::Inject;
 use uuid::Uuid;
 
 use crate::config::TeleUploaderConfig;
@@ -209,18 +210,21 @@ fn access_key_of(headers: &[(String, String)], query: &[(String, String)]) -> Op
 }
 
 /// The catch-all S3 handler.
-pub async fn handle_s3(request: Request, virtual_host_bucket: Option<String>) -> Response {
-    let config = match request.extension::<TeleUploaderConfig>() {
-        Some(config) => config.clone(),
-        None => {
-            // Without the container's config nothing can be verified, and guessing would
-            // accept a request it should refuse.
-            return Response::new((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The application configuration is unavailable.",
-            ));
-        }
-    };
+///
+/// `config` and `pool` arrive as `Inject` extractors, which is how the framework resolves a
+/// container service into a handler. Reading them off `request.extension()` instead — the
+/// first attempt — always returned `None`, because nothing ever put them there: the request
+/// extensions are for per-request state, not for the container.
+pub async fn handle_s3(
+    config: Inject<TeleUploaderConfig>,
+    pool: Inject<BotPool>,
+    request: Request,
+    virtual_host_bucket: Option<String>,
+) -> Response {
+    let config = config.clone();
+    // `Inject<T>` converts into `Arc<T>`; the S3 path needs the Arc because a stream
+    // holds a clone of it.
+    let pool: std::sync::Arc<BotPool> = pool.into();
 
     let request_id = s3_headers::request_id();
     let pathname = request.uri().path().to_owned();
@@ -322,16 +326,6 @@ pub async fn handle_s3(request: Request, virtual_host_bucket: Option<String>) ->
 
         return refuse(error, &request_id);
     }
-
-    let pool = match request.extension::<std::sync::Arc<BotPool>>() {
-        Some(pool) => std::sync::Arc::clone(pool),
-        None => {
-            return Response::new((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The Telegram bot pool is unavailable.",
-            ));
-        }
-    };
 
     let context = S3Context {
         organization_id,
