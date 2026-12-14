@@ -88,6 +88,11 @@ history, and the release sections below are reconstructed from it.
   name, so every GIF became an `animation` and Telegram re-encoded it to MP4 — which then
   served H.264 under `Content-Type: image/gif` with a `.gif` name. The classification now
   comes from the MIME type alone, and only `video/*` and `audio/*` keep a media type.
+* **upload:** a bare base64 body has its type read from the magic bytes (PDF, PNG, JPEG, GIF)
+  and the detected extension appended to a name that has none, so a base64 PNG is stored as
+  `image/png` and downloads as a file the browser opens. Without it the row said
+  `application/octet-stream` with no extension. A multipart part uses the framework's
+  byte-detected type rather than the browser's claim, which the client controls.
 * **web:** the dashboard's assets are served instead of being swallowed by the S3 catch-all.
   The framework serves `public/` as the router's fallback, which runs only for a request no
   route matched — and `any("/{*path}")` matches every path, so `GET /build/assets/app-…` was

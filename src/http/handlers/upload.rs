@@ -123,9 +123,11 @@ async fn upload_multipart(config: &TeleUploaderConfig, pool: &BotPool, request: 
         .map(str::to_owned)
         .unwrap_or_else(|| form.file.client_name().to_owned());
 
-    // A browser-declared type is user input; the detected type comes from the bytes. The
-    // detected one is used when it exists, because a client that lies about the type would
-    // otherwise decide how Telegram classifies the upload.
+    // `content_type()` is detected from the file's BYTES by the framework, and
+    // `client_content_type()` is what the browser claimed. The detected type wins: a client
+    // that lies about the type would otherwise decide how Telegram classifies the upload.
+    // Plain text is not a recognised format, so `content_type()` is `None` for a `.txt` and
+    // the browser's own claim is the only information there is.
     let mime_type = form
         .file
         .content_type()
@@ -202,7 +204,7 @@ async fn upload_json(config: &TeleUploaderConfig, pool: &BotPool, request: Reque
         );
     }
 
-    let file_name = body
+    let name = body
         .file_name
         .as_deref()
         .map(str::trim)
@@ -210,7 +212,15 @@ async fn upload_json(config: &TeleUploaderConfig, pool: &BotPool, request: Reque
         .unwrap_or("file")
         .to_owned();
 
-    let mime_type = mime_from_data_uri.unwrap_or_else(|| "application/octet-stream".to_owned());
+    // The declared type is preferred, then the data URI's own, then the magic bytes. Sniffing
+    // last means a caller that declares a type is believed, and one that sends bare base64 —
+    // which carries no type at all — still gets a PNG stored as a PNG instead of as an opaque
+    // octet stream the browser cannot open.
+    let mime_type = mime_from_data_uri
+        .or_else(|| sniff_mime_type(&decoded).map(str::to_owned))
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+
+    let file_name = with_extension(&name, &mime_type);
 
     store(
         config,
@@ -276,6 +286,76 @@ fn upload_response(stored: &StoredUpload) -> Value {
         "created_at": stored.created_at.to_rfc3339(),
         "download_url": stored.download_url,
     })
+}
+
+/// The MIME type implied by a file's first bytes, or `None` when they say nothing.
+///
+/// ## Why sniff at all
+///
+/// A JSON upload carries no type unless it is a data URI, and a multipart part's declared
+/// type is user input. The TypeScript endpoint handled this by reading the magic bytes and
+/// appending the matching extension to a name that had none, so a base64 PNG stored as
+/// `image/png` and downloaded as `.png`. Without it the same upload is recorded as
+/// `application/octet-stream` with no extension, and a browser saves it as a file it cannot
+/// open — the "it downloaded but won't open" complaint.
+///
+/// ## Why these four signatures
+///
+/// They are the formats the old `ensureExtension` recognised, and they are the ones whose
+/// misidentification is user-visible: a PDF, a PNG, a JPEG and a GIF each open by extension
+/// association. Everything else keeps the declared type, because guessing wrong is worse
+/// than saying `application/octet-stream`.
+fn sniff_mime_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"%PDF") {
+        return Some("application/pdf");
+    }
+
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Some("image/png");
+    }
+
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+
+    if bytes.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+
+    None
+}
+
+/// The extension that goes with a MIME type, when a name needs one.
+fn extension_for_mime(mime_type: &str) -> Option<&'static str> {
+    match mime_type {
+        "application/pdf" => Some("pdf"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "text/plain" => Some("txt"),
+        "application/zip" => Some("zip"),
+        _ => None,
+    }
+}
+
+/// A name that has an extension already, or one with the detected extension appended.
+///
+/// The test for "has an extension" is the same one the TypeScript code used: a dot whose
+/// trailing segment is at least two characters. That is what keeps `v1.2` from counting as
+/// an extension while `notes.txt` and `a.gz` do.
+fn with_extension(file_name: &str, mime_type: &str) -> String {
+    let has_extension = file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.len() >= 2);
+
+    if has_extension {
+        return file_name.to_owned();
+    }
+
+    match extension_for_mime(mime_type) {
+        Some(extension) => format!("{file_name}.{extension}"),
+        None => file_name.to_owned(),
+    }
 }
 
 /// Decodes a base64 body, accepting an RFC 2397 data URI and reporting its MIME type.
@@ -382,5 +462,45 @@ mod tests {
     #[test]
     fn invalid_base64_is_refused() {
         assert!(decode_base64_payload("not base64!!").is_err());
+    }
+
+    #[test]
+    fn magic_bytes_identify_the_formats_a_browser_opens_by_extension() {
+        assert_eq!(sniff_mime_type(b"%PDF-1.7"), Some("application/pdf"));
+        assert_eq!(sniff_mime_type(&[0x89, b'P', b'N', b'G', 0x0D]), Some("image/png"));
+        assert_eq!(sniff_mime_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(sniff_mime_type(b"GIF89a"), Some("image/gif"));
+    }
+
+    #[test]
+    fn unknown_bytes_are_not_guessed() {
+        assert_eq!(sniff_mime_type(b"hello world"), None);
+        assert_eq!(sniff_mime_type(b""), None);
+    }
+
+    #[test]
+    fn a_nameless_upload_gets_the_detected_extension() {
+        assert_eq!(with_extension("file", "image/png"), "file.png");
+        assert_eq!(with_extension("file", "application/pdf"), "file.pdf");
+    }
+
+    #[test]
+    fn an_existing_extension_is_left_alone() {
+        // The regression this guards: appending to a name that already has an extension
+        // produces `photo.png.png`.
+        assert_eq!(with_extension("photo.png", "image/png"), "photo.png");
+        assert_eq!(with_extension("report.pdf", "application/pdf"), "report.pdf");
+        assert_eq!(with_extension("archive.tar.gz", "application/zip"), "archive.tar.gz");
+    }
+
+    #[test]
+    fn a_short_dot_suffix_does_not_count_as_an_extension() {
+        // `v1.2` is a name, not an extension; the TypeScript code used the same rule.
+        assert_eq!(with_extension("v1.2", "image/png"), "v1.2.png");
+    }
+
+    #[test]
+    fn a_type_with_no_known_extension_leaves_the_name_alone() {
+        assert_eq!(with_extension("blob", "application/octet-stream"), "blob");
     }
 }
