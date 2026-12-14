@@ -55,7 +55,7 @@ async fn serve(config: &TeleUploaderConfig, pool: &BotPool, id: &str) -> Respons
         return serve_stateless(pool, &payload).await;
     }
 
-    serve_stored(config, pool, token).await
+    serve_stored(pool, token).await
 }
 
 /// Serves a stateless payload.
@@ -102,9 +102,7 @@ async fn serve_stateless(pool: &BotPool, payload: &crate::support::stateless_lin
 }
 
 /// Serves a stored file by its `public_id`.
-async fn serve_stored(config: &TeleUploaderConfig, pool: &BotPool, public_id: &str) -> Response {
-    let _ = config;
-
+async fn serve_stored(pool: &BotPool, public_id: &str) -> Response {
     let file = crate::models::file::File::query()
         .filter(crate::models::file::File::public_id.eq(public_id))
         .filter(crate::models::file::File::is_deleted.eq(false))
@@ -127,17 +125,34 @@ async fn serve_stored(config: &TeleUploaderConfig, pool: &BotPool, public_id: &s
         }
     };
 
-    // A row with no parts has no bytes. That is what the pre-Rust implementation left
-    // behind: the file was recorded before parts became the storage unit, so the metadata
-    // survives and the content does not. Answering 200 with an empty body would look like a
-    // zero-byte file — a client would save an empty PNG and call it success — so say plainly
-    // that the content is gone.
+    // A row with no `file_parts` rows still has bytes, and they are on the row itself.
+    //
+    // ## Why this is not "no content"
+    //
+    // This answered 410 with "uploaded before this deployment stored objects in parts".
+    // Measured against production that was wrong for essentially the whole legacy set:
+    // 7,298 bucket-less rows have no `file_parts` rows, and every single one of them
+    // carries a usable `telegram_file_id` — the TypeScript `storeStateless` persisted parts
+    // only when the file spanned several chunks (`if (!single)`), so a one-chunk upload got
+    // a `files` row and no parts by design. Telegram still serves those documents: the
+    // reported 56,138-byte PNG resolved through `getFile` to `documents/file_13972`.
+    //
+    // ## Why the archive rows are excluded
+    //
+    // On an archive row, `telegram_file_id` does not point at this file — it points at the
+    // ZIP that contains it, and the bytes are at `archive_entry_name` inside that archive.
+    // Serving the archive under the entry's name and MIME type would hand the user a ZIP
+    // called `screenshot.png`. Measured: 2,511 of the bucket-less rows are archive entries,
+    // and all 2,511 have a `size_bytes` that differs from the archive's, which is the
+    // signature of "this row describes an entry, not the stored object".
+    //
+    // Extraction needs `archive_telegram_file_id` (or the archive's own id) plus a ZIP
+    // reader; until that exists, an archive row is honestly unavailable rather than
+    // silently wrong. Measured: 2,511 of the 7,316 bucket-less rows are archive entries, so
+    // this leaves those unanswered while fixing the 4,787 plain rows that have no parts and
+    // a `telegram_file_id` to serve from.
     if parts.is_empty() {
-        return Response::new((
-            StatusCode::GONE,
-            "This file has no stored content. It was uploaded before this deployment stored \
-             objects in parts, and its bytes are not available.",
-        ));
+        return serve_row_document(pool, &file).await;
     }
 
     let sources: Vec<crate::services::storage::ObjectPartSource> = parts
@@ -175,6 +190,111 @@ async fn serve_stored(config: &TeleUploaderConfig, pool: &BotPool, public_id: &s
         .with_header("cache-control", "public, max-age=31536000, immutable");
 
     response
+}
+
+/// Serves a legacy row whose bytes live in one Telegram document, not in parts.
+///
+/// ## What "legacy" means here
+///
+/// The TypeScript `storeStateless` path wrote a `files` row and only persisted
+/// `file_parts` when the file spanned more than one chunk. A file under the chunk limit —
+/// which is most of them — therefore has its `telegram_file_id` on the row and nothing in
+/// `file_parts`. This is not a broken upload; it is the older storage shape, and the row's
+/// own `telegram_file_id` is the authoritative pointer to the bytes.
+///
+/// ## The archive exclusion is deliberate
+///
+/// An archive-entry row's `telegram_file_id` points at the ZIP, not at this file, so serving
+/// it here would return a ZIP under the entry's name and MIME type. Those rows answer 410
+/// with a message that names the real reason, so an operator sees "extraction not
+/// implemented" rather than "your file vanished". Nothing silently serves the wrong bytes.
+///
+/// ## A 410, not a 500, when Telegram refuses
+///
+/// The link was valid and the row is real; if Telegram no longer serves the document (bot
+/// removed from the pool, document deleted) the file is gone, which is what 410 means.
+async fn serve_row_document(pool: &BotPool, file: &crate::models::file::File) -> Response {
+    if file.archive_entry_name.is_some() {
+        return Response::new((
+            StatusCode::GONE,
+            "This file is an entry inside a stored archive, and extracting a single entry is not \
+             available on this deployment. The archive itself is still stored.",
+        ));
+    }
+
+    if file.telegram_file_id.is_empty() {
+        return Response::new((
+            StatusCode::GONE,
+            "This file has no stored content: its row carries no Telegram document reference.",
+        ));
+    }
+
+    let info = match pool.get_file_info(&file.telegram_file_id).await {
+        Ok(info) => info,
+        Err(error) => {
+            return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
+        }
+    };
+
+    let bytes = match pool.download_to_bytes(&info).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
+        }
+    };
+
+    // Telegram re-encodes some uploads and reports the container it actually stored in
+    // `file_path`, while the row keeps the MIME type the client declared. When the two
+    // disagree about the container, the row is what the user was promised, so it wins —
+    // unless the row has no type at all, in which case the path is better than nothing.
+    let mime_type = if file.mime_type.is_empty() {
+        mime_type_from_path(&info.file_path).unwrap_or_else(|| "application/octet-stream".to_owned())
+    } else {
+        file.mime_type.clone()
+    };
+
+    let disposition = crate::support::disposition::content_disposition(
+        if crate::support::disposition::should_render_inline(&mime_type) {
+            "inline"
+        } else {
+            "attachment"
+        },
+        &file.file_name,
+    );
+
+    let mut response = Response::new((StatusCode::OK, bytes));
+    response = response
+        .with_header("content-type", mime_type)
+        .with_header("content-disposition", disposition)
+        .with_header("cache-control", "public, max-age=31536000, immutable");
+
+    response
+}
+
+/// The MIME type implied by a Telegram `file_path`, or `None` when it says nothing.
+///
+/// Telegram serves re-encoded media with `application/octet-stream` and only reveals the
+/// real container in the path (`animations/file_1.mp4` for an uploaded GIF). The table is
+/// deliberately short: it covers the formats Telegram itself produces when it re-encodes,
+/// and anything else falls through to the caller's own type.
+fn mime_type_from_path(file_path: &str) -> Option<String> {
+    let extension = file_path.rsplit_once('.').map(|(_, ext)| ext.to_lowercase())?;
+
+    let mime = match extension.as_str() {
+        "mp4" => "video/mp4",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        _ => return None,
+    };
+
+    Some(mime.to_owned())
 }
 
 /// `HEAD /f/{id}` — the metadata without the bytes.

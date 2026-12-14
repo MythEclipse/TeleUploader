@@ -514,6 +514,61 @@ fn request_content_type_hint(_body: &[u8]) -> Option<String> {
     None
 }
 
+/// Stores bytes into a bucket at `key`, and returns the row the dashboard needs.
+///
+/// ## Why this exists beside `upload_object`
+///
+/// `upload_object` reads a JSON `{key}` envelope and takes the body AS the object, which is
+/// fine for a scripted client and impossible for a browser: a browser posts
+/// `multipart/form-data`, and the framework has already parsed it by the time a handler sees
+/// the request. Rather than make the caller base64 a file into JSON — which inflates it by a
+/// third and holds it all in memory — the browser path hands the bytes here directly.
+///
+/// The two share `object::write_object`, so the storage shape is identical: the same chunking,
+/// the same Telegram send, the same `file_parts` rows. Only the way the bytes arrive differs.
+///
+/// ## The returned shape is camelCase
+///
+/// This is a dashboard response, and the Inertia props the same page consumes are camelCase
+/// (`sizeBytes`, `humanSize`). The public uploader answers snake_case because it restores a
+/// TypeScript endpoint whose response a client already parses; this one has no such legacy
+/// and follows the port's own convention.
+pub async fn upload_bytes_into_bucket(
+    pool: &BotPool,
+    organization_id: Uuid,
+    bucket_name: &str,
+    key: &str,
+    body: &[u8],
+    content_type: &str,
+    uploader_user_id: Option<Uuid>,
+) -> Result<Value, String> {
+    let bucket = find_bucket(organization_id, bucket_name).await?;
+
+    let file = crate::services::object::write_object(pool, organization_id, bucket.id, key, body, content_type)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    // Telegram's numeric sender is the bot, not the person. Recording the person separately
+    // is what lets the dashboard attribute an object to a member.
+    if let Some(user_id) = uploader_user_id {
+        update!(File::query().filter(File::id.eq(file.id)) {
+            uploader_user_id: Some(user_id),
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+
+    Ok(json!({
+        "key": key,
+        "name": key.rsplit('/').next().unwrap_or(key),
+        "sizeBytes": file.size_bytes,
+        "humanSize": format_bytes(file.size_bytes),
+        "mimeType": content_type,
+        "etag": file.file_hash,
+        "publicId": file.public_id,
+    }))
+}
+
 /// Copies an object within a bucket.
 pub async fn copy_object(organization_id: Uuid, bucket_name: &str, body: &[u8]) -> Result<Value, String> {
     let bucket = find_bucket(organization_id, bucket_name).await?;
