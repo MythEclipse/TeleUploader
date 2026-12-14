@@ -39,7 +39,10 @@ pub struct TeleUploaderConfig {
     /// Public origin, used for OAuth callbacks and share links.
     pub base_url: String,
     pub database_url: String,
-    pub port: u16,
+    // No `port` here: the listen port is owned by the framework's `server` section
+    // (config/server.rs), which is what the HTTP kernel reads. A copy in this struct was
+    // dead configuration — it parsed PORT, validated it, and nothing ever bound it, so the
+    // server listened on the framework default while the deploy probed the configured one.
     pub node_env: String,
     pub log_level: String,
     pub rate_limit_window_ms: u64,
@@ -142,15 +145,17 @@ impl TeleUploaderConfig {
         let base_url = required("BASE_URL")?;
         let database_url = required("DATABASE_URL")?;
 
-        // PORT: absent means 4000, present-but-invalid refuses to start.
-        let port = match non_empty("PORT") {
-            None => 4000,
-            Some(value) => value
+        // PORT is still validated here so an invalid value refuses to start with a message
+        // naming the variable, rather than being silently ignored and leaving the server on
+        // a port nobody chose. The value itself is applied by config/server.rs, which is
+        // what actually binds.
+        if let Some(value) = non_empty("PORT") {
+            value
                 .parse::<u16>()
                 .ok()
                 .filter(|p| *p > 0)
-                .ok_or_else(|| ConfigError::Invalid(format!("PORT must be a positive integer, got {value:?}")))?,
-        };
+                .ok_or_else(|| ConfigError::Invalid(format!("PORT must be a positive integer, got {value:?}")))?;
+        }
 
         // S3 credentials: an access key without a secret is a security hole, not a default.
         let s3_access_key_explicit = non_empty("S3_ACCESS_KEY").is_some();
@@ -197,7 +202,6 @@ impl TeleUploaderConfig {
             storage_chat_id,
             base_url,
             database_url,
-            port,
             node_env: non_empty("NODE_ENV").unwrap_or_else(|| "development".to_owned()),
             log_level: non_empty("LOG_LEVEL").unwrap_or_else(|| "info".to_owned()),
             rate_limit_window_ms: parse_number("RATE_LIMIT_WINDOW_MS", 60_000),
