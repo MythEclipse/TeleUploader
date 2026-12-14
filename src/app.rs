@@ -34,7 +34,26 @@ pub fn configure() -> ApplicationBuilder {
             services.instance(pool);
         })
         .with_routing(|routing, _| {
-            routing.web(routes::web::routes).api(routes::api::routes).health("/up");
+            // THREE GROUPS, AND THE THIRD IS LOAD-BEARING.
+            //
+            // `web` runs PreventRequestForgery, which rejects any non-GET request without a
+            // CSRF token. Every S3 write is a non-GET request carrying a signature instead of
+            // a token, so with S3 in the `web` group CreateBucket, PutObject, DeleteObject and
+            // the whole multipart flow were answered with the framework's 403 HTML page while
+            // GETs worked — which is exactly how it presented: reads fine, writes forbidden.
+            //
+            // `routes()` registers with NO middleware group, which is what S3 needs: it is
+            // authenticated by SigV4, a stronger and non-forgeable proof of intent than a CSRF
+            // token, and there is no browser session for CSRF to protect. It also keeps the
+            // session middleware and its cookie handling off the data plane entirely.
+            //
+            // Order still matters: `web` is registered first so its specific routes are
+            // matched before the S3 catch-all, and the S3 group is last.
+            routing
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .routes(routes::s3::routes)
+                .health("/up");
         })
         .with_middleware(|middleware, config| {
             let cfg = config

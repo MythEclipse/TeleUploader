@@ -1,14 +1,13 @@
-//! The `web` route group: the SPA, the public download links, and the S3 surface.
+//! The `web` route group: the dashboard, the public download links, and `/health`.
 //!
-//! Order matters and is kept from `presentation/http/app.ts`:
+//! The S3 surface lives in its own group (`routes/s3.rs`) rather than here, because this
+//! group runs `PreventRequestForgery` and every S3 write is a non-GET request that carries a
+//! signature instead of a CSRF token. Keeping S3 out of this group is what makes writes work
+//! at all.
 //!
-//! 1. the SPA's static assets and its history fallback,
-//! 2. the public download route `/f/{id}`,
-//! 3. the S3 surface as the **last** route, because its `/{bucket}/{key}` wildcard would
-//!    otherwise swallow `/f/…` and every SPA path.
-//!
-//! The S3 surface is registered here rather than in `api` because it is not a JSON API: it
-//! answers with XML and raw bytes, and the framework's JSON middleware must not touch it.
+//! Order within the group still matters: `/assets/…` and `/f/…` are declared before the
+//! history fallback, so a build artifact or a download link is never answered with
+//! `index.html`.
 
 use laravel::routing::Router;
 
@@ -29,9 +28,4 @@ pub fn routes(route: &mut Router) {
 
     // Public download links: `/f/<public_id>` and `/f/<token>.<ext>`.
     route.get("/f/{id}", handlers::download::show);
-
-    // Last: the S3 surface. `any` covers every method the protocol uses — GET, HEAD, PUT,
-    // POST, DELETE and the CORS preflight OPTIONS — which is why it is one registration
-    // rather than five. Nothing may be registered after it.
-    route.any("/{*path}", handlers::s3::dispatch);
 }
