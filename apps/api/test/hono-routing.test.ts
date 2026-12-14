@@ -275,4 +275,35 @@ describe("Hono routing order", () => {
 		const res = await req()("/", { method: "PUT" });
 		expect(res.status).toBe(405);
 	});
+
+	describe("Hono v5 semantics the app depends on", () => {
+		test("HEAD is re-dispatched to the matching GET route", async () => {
+			handlers.health.mockClear();
+			const res = await req()("/health", { method: "HEAD" });
+			expect(res.status).toBe(200);
+			expect(handlers.health).toHaveBeenCalled();
+		});
+
+		test("HEAD on an unclaimed path is 404, not 405", async () => {
+			const res = await req()("/no-such-path", { method: "HEAD" });
+			expect(res.status).toBe(404);
+		});
+
+		test("DELETE and POST on the root fall to the catch-all without SigV4", async () => {
+			for (const method of ["DELETE", "POST"] as const) {
+				handlers.s3.mockClear();
+				const res = await req()("/", { method });
+				expect(res.status, `expected 404 for ${method} /`).toBe(404);
+				expect(handlers.s3).not.toHaveBeenCalled();
+			}
+		});
+
+		test("the mounted app is a real Fetch handler for @hono/node-server", async () => {
+			const app = createApp();
+			expect(typeof app.fetch).toBe("function");
+			const res = await app.fetch(new Request("http://localhost/healthz"));
+			expect(res.status).toBe(200);
+			expect(handlers.health).toHaveBeenCalled();
+		});
+	});
 });
