@@ -1,6 +1,6 @@
 {
   "name": "@teleuploader/web",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "private": true,
   "description": "TeleUploader dashboard SPA (replaces apps/api/src/home.html)",
   "type": "module",
