@@ -32,6 +32,26 @@ history, and the release sections below are reconstructed from it.
 
 ### Changed
 
+* **api:** the dashboard's usage and search reads are aggregates, not full-table loads.
+  `storage_usage` and `list_buckets` each run one grouped `LEFT JOIN` query instead of a
+  `files` scan or a `COUNT` per bucket; `bucket_usage` is one query; `organizations_for_user`
+  and `organization_members` are one join each instead of a lookup per row; and
+  `search_objects` does the case-insensitive match in SQL with a `LIMIT 50` instead of loading
+  200 rows per bucket and filtering in Rust. Wildcards in the search term are escaped, so a
+  literal `%` no longer matches every object in the tenant.
+* **download:** whole-object GETs are streamed part by part. The S3 `GetObject`, `/f/{id}` and
+  the dashboard download now use `stream_range` and `Body::from_stream` instead of buffering
+  the object, so a large download no longer holds its full size in resident memory. `BotPool`
+  is `Clone` and shares its bots, semaphores and file-info cache across clones, which is what
+  lets the response body own the pool.
+* **download:** a range read into an uncompressed part asks Telegram for just those bytes.
+  `download_byte_range` sends a `Range` header, so a video seek reads the few kilobytes it
+  wants instead of pulling and decoding the whole 19 MiB chunk; a server that ignores the
+  header still answers correctly through the full-body fallback. Gzip parts keep the old
+  path, because a decoder needs the stream from its first byte.
+* **auth:** better-auth session resolution is one query, not two. The bridge from
+  `auth_user.id` to the `users.id` UUID was a second round trip on every signed-in page
+  render; it is now a `LEFT JOIN` in the same statement.
 * **web:** responses are compressed. `tower-http`'s `CompressionLayer` is appended to the
   global middleware group, so the HTML, the stylesheet, the bundles and the S3 data plane all
   get it. Measured against production before this: no response carried a `content-encoding`
@@ -54,6 +74,16 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **rate-limit:** key the client bucket on the peer address when `TRUST_PROXY` is off. It
+  returned the constant `127.0.0.1`, so every client shared one counter and a single busy
+  visitor could exhaust the limit for everyone. A forwarded header is still only trusted when
+  `TRUST_PROXY` is set, so the header cannot be forged to mint fresh identities.
+* **telegram:** bound the `file_id → file_path` cache with `max_capacity`. The `moka` cache
+  had only a TTL, and each chunk of a large object is a distinct `file_id`, so the workload
+  controlled its size without limit.
+* **db:** the housekeeping tick sweeps expired `sessions`, `oauth_states` and `auth_session`
+  rows. Its own documentation said sessions were swept, but it only swept the in-memory rate
+  limit store, so expired sign-ins and abandoned OAuth attempts accumulated.
 * **web:** the root view uses minijinja's comment syntax. A `{{-- --}}` comment (Blade's
   syntax, not minijinja's) shipped in `resources/views/app.html` and the engine read `{{` as
   the start of a variable block, so every page answered 500 while `/health` stayed green and
