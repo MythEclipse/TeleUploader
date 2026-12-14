@@ -67,9 +67,18 @@ fn app(env: &Env) -> App {
 
     // `APP_KEY` wins when set. Otherwise derive one, so an existing deployment does not need
     // a new mandatory variable before it can serve a single request.
-    if app.key.is_none()
-        && let Some(secret) = env.get::<String>("STATELESS_LINK_SECRET")
-    {
+    //
+    // The secret is NOT read straight from STATELESS_LINK_SECRET: that variable is optional
+    // and this deployment does not set it, so reading it directly left the key unset and
+    // every request 500'd. TeleUploaderConfig already resolves the same fallback the link
+    // signer uses (the bot tokens), so the derivation uses THAT value — one secret, one
+    // resolution rule, and the session key and link key still come out independent because
+    // the HKDF info strings differ.
+    if app.key.is_none() {
+        let secret = crate::config::TeleUploaderConfig::from_lookup(|key| env.get::<String>(key))
+            .map(|config| config.stateless_link_secret)
+            .unwrap_or_default();
+
         app.key = derive_app_key(&secret);
     }
 
