@@ -93,6 +93,12 @@ history, and the release sections below are reconstructed from it.
   `image/png` and downloads as a file the browser opens. Without it the row said
   `application/octet-stream` with no extension. A multipart part uses the framework's
   byte-detected type rather than the browser's claim, which the client controls.
+* **tooling:** `scripts/bump-version.mjs` bumps `package-lock.json` too. It was outside the
+  sweep, so the lockfile kept the previous version and the first `npm ci` after every release
+  rewrote it — a dirty tree from a change nobody made. Measured before the fix: the lockfile
+  read `2.0.15` while the package was `2.1.8`, six releases behind. The bump is also no longer
+  considered "already applied" when a manifest still disagrees with `package.json`, which is
+  what let that drift survive every release.
 * **web:** the dashboard's assets are served instead of being swallowed by the S3 catch-all.
   The framework serves `public/` as the router's fallback, which runs only for a request no
   route matched — and `any("/{*path}")` matches every path, so `GET /build/assets/app-…` was

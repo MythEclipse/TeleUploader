@@ -114,6 +114,11 @@ function versionedManifests() {
 	// CARGO_PKG_VERSION)` is what /health reports, so a bump that skipped it would ship
 	// a binary claiming the previous release while every package.json said otherwise.
 	if (git(["ls-files", "Cargo.toml"])) manifests.push("Cargo.toml");
+
+	// package-lock.json carries the root version twice and npm rewrites it on every
+	// install. Leaving it out is what made the first `npm ci` after each release leave a
+	// dirty tree.
+	if (git(["ls-files", "package-lock.json"])) manifests.push("package-lock.json");
 	return manifests.sort((a, b) =>
 		a === "package.json" ? -1 : b === "package.json" ? 1 : a.localeCompare(b)
 	);
@@ -229,11 +234,64 @@ function planCargoVersionWrite(file, version) {
 	return { file, changed: true, updated };
 }
 
+/**
+ * Plan a version write for `package-lock.json`.
+ *
+ * ## Why the lockfile is part of the bump
+ *
+ * A lockfile records the root package's version twice — top level and under
+ * `packages[""]` — and `npm ci`/`npm install` REWRITES both from `package.json` on every run.
+ * The bump script used to skip it, so after every release the lockfile still named the
+ * previous version and the first `npm ci` on a workstation left the tree dirty with a change
+ * nobody had made. Measured: at 2.1.8 the lockfile still said `2.0.15`, six releases behind.
+ *
+ * A dirty tree after an install is not cosmetic — it is the difference between "the
+ * lockfile is in sync with the manifest" and "it is not", and CI cannot tell an intentional
+ * lockfile change from this drift.
+ *
+ * @param file - Repo-relative manifest path (always "package-lock.json").
+ * @param version - The version to write.
+ */
+function planLockVersionWrite(file, version) {
+	const path = resolve(projectRoot, file);
+	const original = readFileSync(path, "utf8");
+	if (JSON.parse(original).version === version) return { file, changed: false, updated: original };
+
+	// Two occurrences, and only the two that belong to the root package: the top-level
+	// `"version"` and the one inside `"packages": { "": { ... } }`. A dependency's version is
+	// always written as `"pkg": "x.y.z"`, never as a `version` key, and a nested package's
+	// entry is keyed by path (`"node_modules/foo": { "version": ... }`), so replacing the first
+	// two occurrences is exact rather than approximate.
+	let seen = 0;
+	const updated = original.replace(/("version"\s*:\s*)"[^"]*"/g, (match, prefix) => {
+		seen += 1;
+		return seen <= 2 ? `${prefix}"${version}"` : match;
+	});
+
+	const parsed = JSON.parse(updated);
+	if (parsed.version !== version) {
+		throw new Error(`${file}: expected the edit to set version ${version}, read back ${parsed.version}`);
+	}
+	if (parsed.packages?.[""]?.version !== version) {
+		throw new Error(`${file}: the root package entry still reads ${parsed.packages?.[""]?.version}`);
+	}
+
+	const before = original.split("\n");
+	const after = updated.split("\n");
+	if (before.length !== after.length) throw new Error(`${file}: the version edit changed the line count`);
+	const changed = before.filter((line, index) => line !== after[index]);
+	if (changed.length !== 2) {
+		throw new Error(`${file}: the version edit touched ${changed.length} lines, expected 2`);
+	}
+
+	return { file, changed: true, updated };
+}
+
 /** Plan a write for whichever manifest kind a path names. */
 function planWrite(file, version) {
-	return file === "Cargo.toml"
-		? planCargoVersionWrite(file, version)
-		: planVersionWrite(file, version);
+	if (file === "Cargo.toml") return planCargoVersionWrite(file, version);
+	if (file === "package-lock.json") return planLockVersionWrite(file, version);
+	return planVersionWrite(file, version);
 }
 
 /**
@@ -268,20 +326,48 @@ function nextVersion(current, kind) {
 }
 
 /**
- * True when HEAD is the bump commit for this very range — same message, and the
- * only files it touched are the manifests the bump owns. Anything else (a real
- * commit stacked on top, or a bump that also carried edits) means the range has
- * grown since the last bump and owes a new one.
+ * True when HEAD is the bump commit for this very range AND every manifest actually carries
+ * the current version.
  *
- * This cannot compare against `target`: that value is derived from the current
- * version, so it is never equal to it.
+ * ## Why the version check is not redundant
+ *
+ * The message-and-file check alone was not enough. A bump commit that skipped a manifest —
+ * `package-lock.json`, before it was in the sweep — leaves that manifest on the previous
+ * version while HEAD still looks like a completed bump, so the next push skipped and the
+ * drift survived every release. Measured: the lockfile was six releases behind (2.0.15 at
+ * package 2.1.8) precisely because of this.
+ *
+ * A manifest that disagrees with `package.json` means the bump is INCOMPLETE, and an
+ * incomplete bump owes another one. That is drift, and drift is what this script exists to
+ * eliminate.
  */
 function bumpAlreadyApplied(branch, manifests) {
 	if (git(["log", "-1", "--format=%s", branch]) !== BUMP_SUBJECT) return false;
-	return git(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD", branch])
+
+	const bumped = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD", branch])
 		.split("\n")
 		.filter(Boolean)
 		.every((file) => manifests.includes(file));
+	if (!bumped) return false;
+
+	// Every manifest must agree with the root. `Cargo.toml` and `package-lock.json` are read
+	// through their own planners' shape, so the comparison is on the version each one exposes.
+	const current = readManifest("package.json").version;
+	return manifests.every((file) => manifestVersion(file) === current);
+}
+
+/** The version a manifest currently declares, or `null` when it cannot be read. */
+function manifestVersion(file) {
+	try {
+		if (file === "Cargo.toml") {
+			const text = readFileSync(resolve(projectRoot, file), "utf8");
+			const section = text.slice(text.indexOf("[package]"));
+			return section.match(/^(version\s*=\s*)"([^"]*)"/m)?.[2] ?? null;
+		}
+		return JSON.parse(readFileSync(resolve(projectRoot, file), "utf8")).version ?? null;
+	} catch {
+		return null;
+	}
 }
 
 function main() {
