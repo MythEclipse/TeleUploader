@@ -12,10 +12,8 @@ use uuid::Uuid;
 use crate::models::bucket::Bucket;
 use crate::models::file::File;
 use crate::models::file_part::FilePart;
-use crate::models::member::Member;
 use crate::models::organization::Organization;
 use crate::models::s3_credential::S3Credential;
-use crate::models::user::User;
 use crate::services::telegram::BotPool;
 
 /// Formats a byte count as a human-readable string.
@@ -55,25 +53,38 @@ pub async fn bootstrap_organization_summary() -> Result<Value, String> {
 }
 
 /// The organizations a user is a member of.
+///
+/// One join, not one lookup per membership: the dashboard's shared props call this on every
+/// page render, so an N+1 here costs a round trip per organization the user belongs to.
 pub async fn organizations_for_user(user_id: Uuid) -> Result<Vec<Value>, String> {
-    let memberships = Member::query()
-        .filter(Member::user_id.eq(user_id.to_string()))
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
+    let user_id = user_id.to_string();
+    let rows = laravel::db::query!(
+        "SELECT o.id, o.name, o.slug, o.personal_owner_user_id, m.role
+         FROM members m
+         JOIN organizations o ON o.id = m.organization_id
+         WHERE m.user_id = {user_id}
+         ORDER BY o.name ASC"
+    )
+    .select()
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let mut organizations = Vec::with_capacity(memberships.len());
+    let mut organizations = Vec::with_capacity(rows.len());
 
-    for membership in memberships {
-        let found = Organization::query()
-            .filter(Organization::id.eq(membership.organization_id))
-            .first()
-            .await
-            .map_err(|e| e.to_string())?;
+    for row in rows {
+        let id: Uuid = row.try_get("id").map_err(|e| e.to_string())?;
+        let name: String = row.try_get("name").map_err(|e| e.to_string())?;
+        let slug: String = row.try_get("slug").map_err(|e| e.to_string())?;
+        let personal_owner: Option<Uuid> = row.try_get("personal_owner_user_id").map_err(|e| e.to_string())?;
+        let role: String = row.try_get("role").map_err(|e| e.to_string())?;
 
-        if let Some(organization) = found {
-            organizations.push(organization_json(&organization, &membership.role));
-        }
+        organizations.push(json!({
+            "id": id.to_string(),
+            "name": name,
+            "slug": slug,
+            "role": role,
+            "isPersonal": personal_owner.is_some(),
+        }));
     }
 
     Ok(organizations)
@@ -91,32 +102,40 @@ fn organization_json(organization: &Organization, role: &str) -> Value {
 }
 
 /// Tenant-wide and per-bucket storage totals.
+///
+/// A single grouped query replaces one full scan of `files` per bucket. The join keeps empty
+/// buckets in the result (they still need a `0` row on the dashboard), and the sums are done
+/// by the database rather than by loading every object row into memory.
 pub async fn storage_usage(organization_id: Uuid) -> Result<Value, String> {
-    let buckets = Bucket::query()
-        .filter(Bucket::organization_id.eq(organization_id))
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = laravel::db::query!(
+        "SELECT b.name,
+                COUNT(f.id) AS objects,
+                COALESCE(SUM(f.size_bytes), 0)::bigint AS bytes
+         FROM buckets b
+         LEFT JOIN files f ON f.bucket_id = b.id AND f.is_deleted = false
+         WHERE b.organization_id = {organization_id}
+         GROUP BY b.id
+         ORDER BY b.name ASC"
+    )
+    .select()
+    .await
+    .map_err(|e| e.to_string())?;
 
     let mut total_bytes: i64 = 0;
     let mut total_objects: i64 = 0;
-    let mut per_bucket = Vec::with_capacity(buckets.len());
+    let mut per_bucket = Vec::with_capacity(rows.len());
 
-    for bucket in &buckets {
-        let objects = File::query()
-            .filter(File::bucket_id.eq(bucket.id))
-            .filter(File::is_deleted.eq(false))
-            .get()
-            .await
-            .map_err(|e| e.to_string())?;
+    for row in rows {
+        let name: String = row.try_get("name").map_err(|e| e.to_string())?;
+        let objects: i64 = row.try_get("objects").map_err(|e| e.to_string())?;
+        let bytes: i64 = row.try_get("bytes").map_err(|e| e.to_string())?;
 
-        let bytes: i64 = objects.iter().map(|f| f.size_bytes).sum();
         total_bytes += bytes;
-        total_objects += objects.len() as i64;
+        total_objects += objects;
 
         per_bucket.push(json!({
-            "bucket": bucket.name,
-            "objects": objects.len(),
+            "bucket": name,
+            "objects": objects,
             "bytes": bytes,
             "humanBytes": format_bytes(bytes),
         }));
@@ -126,82 +145,106 @@ pub async fn storage_usage(organization_id: Uuid) -> Result<Value, String> {
         "totalBytes": total_bytes,
         "humanTotalBytes": format_bytes(total_bytes),
         "totalObjects": total_objects,
-        "bucketCount": buckets.len(),
+        "bucketCount": per_bucket.len(),
         "buckets": per_bucket,
     }))
 }
 
 /// Totals for one bucket.
+///
+/// The bucket lookup and its aggregate are one query: a missing bucket is a missing row, and
+/// an existing bucket with no objects still returns a row carrying `0`.
 pub async fn bucket_usage(organization_id: Uuid, bucket_name: &str) -> Result<Value, String> {
-    let bucket = find_bucket(organization_id, bucket_name).await?;
+    let row = laravel::db::query!(
+        "SELECT b.name,
+                COUNT(f.id) AS objects,
+                COALESCE(SUM(f.size_bytes), 0)::bigint AS bytes
+         FROM buckets b
+         LEFT JOIN files f ON f.bucket_id = b.id AND f.is_deleted = false
+         WHERE b.organization_id = {organization_id} AND b.name = {bucket_name}
+         GROUP BY b.id"
+    )
+    .select_one()
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("No such bucket: {bucket_name}"))?;
 
-    let objects = File::query()
-        .filter(File::bucket_id.eq(bucket.id))
-        .filter(File::is_deleted.eq(false))
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let bytes: i64 = objects.iter().map(|f| f.size_bytes).sum();
+    let name: String = row.try_get("name").map_err(|e| e.to_string())?;
+    let objects: i64 = row.try_get("objects").map_err(|e| e.to_string())?;
+    let bytes: i64 = row.try_get("bytes").map_err(|e| e.to_string())?;
 
     Ok(json!({
-        "bucket": bucket.name,
-        "objects": objects.len(),
+        "bucket": name,
+        "objects": objects,
         "bytes": bytes,
         "humanBytes": format_bytes(bytes),
     }))
 }
 
+/// Escapes the wildcards in a user-supplied search term so it is matched literally.
+///
+/// Without this, typing `%` into the search box matches every object in the tenant, and `_`
+/// matches any single character — surprising at best, and a cheap way to make the query scan
+/// the whole table.
+fn like_escape(needle: &str) -> String {
+    let mut escaped = String::with_capacity(needle.len() + 2);
+    escaped.push('%');
+    for character in needle.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped.push('%');
+    escaped
+}
+
 /// Cross-bucket object search.
 ///
 /// The query is matched against the key and the file name, case-insensitively. It is scoped
-/// to the organization's buckets, so a search never reveals another tenant's keys.
+/// to the organization's buckets, so a search never reveals another tenant's keys. The
+/// database does the `ILIKE` and the `LIMIT`; loading 200 rows per bucket and filtering them
+/// in Rust both cost more and could miss a match beyond the per-bucket cap.
 pub async fn search_objects(organization_id: Uuid, query: &str) -> Result<Vec<Value>, String> {
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
 
-    let needle = query.trim().to_lowercase();
+    let pattern = like_escape(&query.trim().to_lowercase());
 
-    let buckets = Bucket::query()
-        .filter(Bucket::organization_id.eq(organization_id))
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = laravel::db::query!(
+        "SELECT b.name AS bucket, f.s3_key, f.file_name, f.size_bytes, f.mime_type
+         FROM files f
+         JOIN buckets b ON b.id = f.bucket_id
+         WHERE b.organization_id = {organization_id}
+           AND f.is_deleted = false
+           AND (f.s3_key ILIKE {pattern} OR f.file_name ILIKE {pattern})
+         ORDER BY f.created_at DESC
+         LIMIT 50"
+    )
+    .select()
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let mut results = Vec::new();
+    let mut results = Vec::with_capacity(rows.len());
 
-    for bucket in buckets {
-        let objects = File::query()
-            .filter(File::bucket_id.eq(bucket.id))
-            .filter(File::is_deleted.eq(false))
-            .limit(200)
-            .get()
-            .await
-            .map_err(|e| e.to_string())?;
+    for row in rows {
+        let bucket: String = row.try_get("bucket").map_err(|e| e.to_string())?;
+        let key: Option<String> = row.try_get("s3_key").map_err(|e| e.to_string())?;
+        let name: String = row.try_get("file_name").map_err(|e| e.to_string())?;
+        let size_bytes: i64 = row.try_get("size_bytes").map_err(|e| e.to_string())?;
+        let mime_type: String = row.try_get("mime_type").map_err(|e| e.to_string())?;
 
-        for object in objects {
-            let key_matches = object
-                .s3_key
-                .as_deref()
-                .is_some_and(|key| key.to_lowercase().contains(&needle));
-            let name_matches = object.file_name.to_lowercase().contains(&needle);
-
-            if key_matches || name_matches {
-                results.push(json!({
-                    "bucket": bucket.name,
-                    "key": object.s3_key,
-                    "name": object.file_name,
-                    "sizeBytes": object.size_bytes,
-                    "humanSize": format_bytes(object.size_bytes),
-                    "mimeType": object.mime_type,
-                }));
-            }
-        }
+        results.push(json!({
+            "bucket": bucket,
+            "key": key,
+            "name": name,
+            "sizeBytes": size_bytes,
+            "humanSize": format_bytes(size_bytes),
+            "mimeType": mime_type,
+        }));
     }
 
-    // A bounded result set: the dashboard shows a list, not a database export.
-    results.truncate(50);
     Ok(results)
 }
 
@@ -306,27 +349,32 @@ async fn find_bucket(organization_id: Uuid, name: &str) -> Result<Bucket, String
 }
 
 /// Lists the organization's buckets with their object counts.
+///
+/// The count is a `LEFT JOIN` aggregate, not one `COUNT` per bucket: the bucket list is the
+/// first thing the dashboard shows, so an N+1 here is on the hottest path.
 pub async fn list_buckets(organization_id: Uuid) -> Result<Vec<Value>, String> {
-    let buckets = Bucket::query()
-        .filter(Bucket::organization_id.eq(organization_id))
-        .order_by(Bucket::name.asc())
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = laravel::db::query!(
+        "SELECT b.name, b.created_at, COUNT(f.id) AS objects
+         FROM buckets b
+         LEFT JOIN files f ON f.bucket_id = b.id AND f.is_deleted = false
+         WHERE b.organization_id = {organization_id}
+         GROUP BY b.id
+         ORDER BY b.name ASC"
+    )
+    .select()
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let mut out = Vec::with_capacity(buckets.len());
-    for bucket in buckets {
-        let count = File::query()
-            .filter(File::bucket_id.eq(bucket.id))
-            .filter(File::is_deleted.eq(false))
-            .count()
-            .await
-            .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let name: String = row.try_get("name").map_err(|e| e.to_string())?;
+        let objects: i64 = row.try_get("objects").map_err(|e| e.to_string())?;
+        let created_at: Option<laravel::time::Timestamp> = row.try_get("created_at").map_err(|e| e.to_string())?;
 
         out.push(json!({
-            "name": bucket.name,
-            "objects": count,
-            "createdAt": bucket.created_at.map(|t| crate::support::time::to_utc(t).to_rfc3339()),
+            "name": name,
+            "objects": objects,
+            "createdAt": created_at.map(|t| crate::support::time::to_utc(t).to_rfc3339()),
         }));
     }
 
@@ -599,8 +647,7 @@ pub async fn copy_object(organization_id: Uuid, bucket_name: &str, body: &[u8]) 
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("No such object: {source}"))?;
 
-    let pool = BotPool::new(Vec::new(), 1, 0);
-    crate::services::object::copy_object(&pool, bucket.id, destination, &file)
+    crate::services::object::copy_object(bucket.id, destination, &file)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -641,15 +688,13 @@ pub async fn move_object(organization_id: Uuid, bucket_name: &str, body: &[u8]) 
         return Err(format!("No object matches {from}"));
     }
 
-    let pool = BotPool::new(Vec::new(), 1, 0);
-
     for object in objects {
         let Some(key) = object.s3_key.clone() else {
             continue;
         };
 
         let destination = format!("{to}{}", &key[from.len()..]);
-        crate::services::object::copy_object(&pool, bucket.id, &destination, &object)
+        crate::services::object::copy_object(bucket.id, &destination, &object)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -712,42 +757,57 @@ pub async fn download_object(
         .collect();
 
     let total = file.size_bytes.max(0) as u64;
-    let bytes = crate::services::storage::read_range(pool, &sources, 0, total.saturating_sub(1))
-        .await
-        .map_err(|e| e.to_string())?;
+
+    // Preflight the first part so a vanished document is an error the caller can render,
+    // not a response body that stops halfway.
+    if let Some(first) = sources.first()
+        && let Err(error) = pool.get_file_info(&first.telegram_file_id).await
+    {
+        return Err(format!("The file is no longer available: {error}"));
+    }
 
     let disposition = crate::support::disposition::content_disposition("attachment", &file.file_name);
 
-    let mut response = Response::new((StatusCode::OK, bytes));
+    let stream = crate::services::storage::stream_range(pool.clone(), sources, 0, total.saturating_sub(1));
+    let mut response = Response::new((StatusCode::OK, axum::body::Body::from_stream(stream)));
     response = response
         .with_header("content-type", file.mime_type.clone())
-        .with_header("content-disposition", disposition);
+        .with_header("content-disposition", disposition)
+        .with_header("content-length", total.to_string());
 
     Ok(response)
 }
 
 /// The users in an organization, for a member list.
+///
+/// One join rather than a user lookup per membership. `members.user_id` is text while
+/// `users.id` is a UUID, so the join casts the id instead of parsing each `user_id` — a row
+/// whose id failed to parse is still listed, just without an email.
 pub async fn organization_members(organization_id: Uuid) -> Result<Vec<Value>, String> {
-    let members = Member::query()
-        .filter(Member::organization_id.eq(organization_id))
-        .get()
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = laravel::db::query!(
+        "SELECT m.user_id, m.role, u.email, u.name
+         FROM members m
+         LEFT JOIN users u ON u.id::text = m.user_id
+         WHERE m.organization_id = {organization_id}
+         ORDER BY m.created_at ASC"
+    )
+    .select()
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let mut out = Vec::with_capacity(members.len());
+    let mut out = Vec::with_capacity(rows.len());
 
-    for member in members {
-        let user_id = member.user_id.parse::<Uuid>().ok();
-        let user = match user_id {
-            Some(id) => User::query().filter(User::id.eq(id)).first().await.ok().flatten(),
-            None => None,
-        };
+    for row in rows {
+        let user_id: String = row.try_get("user_id").map_err(|e| e.to_string())?;
+        let role: String = row.try_get("role").map_err(|e| e.to_string())?;
+        let email: Option<String> = row.try_get("email").map_err(|e| e.to_string())?;
+        let name: Option<String> = row.try_get("name").map_err(|e| e.to_string())?;
 
         out.push(json!({
-            "userId": member.user_id,
-            "role": member.role,
-            "email": user.as_ref().map(|u| u.email.clone()),
-            "name": user.as_ref().map(|u| u.name.clone()),
+            "userId": user_id,
+            "role": role,
+            "email": email,
+            "name": name,
         }));
     }
 
@@ -803,5 +863,14 @@ mod tests {
         assert_eq!(format_bytes(1536), "1.50 KB");
         assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GB");
+    }
+
+    #[test]
+    fn search_wildcards_are_escaped() {
+        // A literal `%` or `_` must be matched as itself, not as a LIKE wildcard: otherwise a
+        // search for `%` returns every object in the tenant.
+        assert_eq!(like_escape("report"), "%report%");
+        assert_eq!(like_escape("50%_off"), "%50\\%\\_off%");
+        assert_eq!(like_escape("back\\slash"), "%back\\\\slash%");
     }
 }
