@@ -1,13 +1,13 @@
 # Git hooks for TeleUploader — lefthook.
 #
-# The backend is a Rust crate at the repository root and the dashboard is an
-# independent npm package in web/. Each hook names the toolchain it actually gates,
-# and neither reaches across.
+# The backend is a Rust crate at the repository root and the dashboard is its Inertia
+# pages under resources/js, built by Vite from one root package.json. Each hook names the
+# toolchain it actually gates, and neither reaches across.
 #
-# WHY THE HOOKS DO NOT ALL BLOCK. `biome --write` autofixes and stages the fix; a
-# commit is never rejected for formatting it can repair itself. `typecheck` and the
-# bump DO block, because a type error is not something a formatter can fix and a
-# version left uncommitted ships the old number.
+# WHY THE HOOKS DO NOT ALL BLOCK. `cargo fmt` autofixes and stages the fix, so a commit is
+# never rejected for formatting it can repair itself. `typecheck` and the bump DO block,
+# because a type error is not something a formatter can fix and a version left uncommitted
+# ships the old number.
 #
 # ORDERING IS LOAD-BEARING. lefthook runs commands in declaration order, so the bump
 # is LAST in pre-push: it commits, which is only correct once typecheck has already
@@ -23,20 +23,13 @@ pre-commit:
       run: cargo fmt -- --check || cargo fmt
       stage_fixed: true
 
-    # The dashboard's linter. `root:` matters: web/biome.json is a nested config, and
-    # running biome from the repository root against a web/ file fails with
-    #   Found a nested root configuration, but there's already a root configuration
-    # which — with the command's `|| true` — made the hook report success while
-    # checking nothing at all. `root:` runs it with the cwd inside web/, so biome finds
-    # that package's own config and resolves ./node_modules/.bin/biome from there.
-    #
-    # `|| true` is still deliberate: a pre-existing violation must not block a commit
-    # that did not introduce it.
-    biome-web:
-      root: "web/"
-      glob: "*.{js,jsx,ts,tsx,json,jsonc,mjs,cjs,css}"
-      run: ./node_modules/.bin/biome check --write --no-errors-on-unmatched {staged_files} || true
-      stage_fixed: true
+    # The dashboard's type check. Biome was removed with the nested web/ package: the
+    # pages are Inertia + React now, and `tsc --noEmit` is the check that actually gates
+    # them (a type error is not something a formatter can repair). It runs over
+    # resources/js and vite.config.ts per tsconfig.json.
+    typescript:
+      glob: "*.{ts,tsx}"
+      run: npx tsc --noEmit
 
 pre-push:
   commands:
