@@ -88,6 +88,43 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **s3:** an object key keeps its empty segments and its trailing slash. `parse_s3_path`
+  filtered out every empty path segment, so `PUT /bucket/a//b` addressed the key `a/b` and
+  overwrote a different object, and a folder marker written as `PUT /bucket/dir/` was stored
+  as `dir`, which a `delimiter=/` listing cannot group.
+* **s3:** `max-keys` counts entries, and a common prefix is one entry. Counting objects only
+  made a page whose keys all folded into prefixes answer `IsTruncated=false` — a bucket of a
+  hundred folders listed two of them and called that complete — and returned every prefix in
+  one page however small `max-keys` was. `NextMarker` and `NextToken` now come from the fold
+  instead of from the last object, so a page truncated entirely into prefixes carries a token
+  instead of a wrong one, and a marker that resumes inside a group does not re-report it.
+* **s3:** ListParts honours `part-number-marker` and derives `IsTruncated` from the data. The
+  marker was ignored and the flag was hardcoded `false`, so a client with more than a
+  thousand parts could not page at all; the response also echoes `PartNumberMarker` now.
+* **s3:** ListMultipartUploads pages in key order and names both markers. It ordered by
+  `initiated_at`, which made `key-marker` meaningless — the second page re-read the first —
+  and answered `IsTruncated=false` with no `NextKeyMarker`/`NextUploadIdMarker`, so a
+  truncated listing looked complete. Resuming follows S3's rule: `key-marker` alone takes
+  keys strictly greater than it, and `key-marker` with `upload-id-marker` compares the pair,
+  because several uploads can share one key.
+* **s3:** a DELETE request's `<Key>` is decoded. `parse_delete_objects_body` stored the escaped
+  text verbatim, so `a&amp;b.txt` addressed a key that does not exist: the delete answered
+  success and the object stayed. `support::xml::unescape_xml` is the single-pass inverse of
+  `escape_xml`; a chain of `replace` calls would decode its own output and turn a literal
+  `&amp;lt;` into `<`.
+* **s3:** a PUT's body is checked against the signed `x-amz-content-sha256`.
+  `s3_signing::verify_body_hash` existed, was tested, and was never called, so the signature
+  proved who sent the headers and nothing proved the bytes were the ones that were signed: a
+  corrupted upload was stored and answered 200. `services::s3::verify_body` now runs on
+  `PutObject`, `UploadPart` and the buffered XML bodies; a presigned `UNSIGNED-PAYLOAD`
+  claims no hash, so there is nothing to compare and nothing to refuse.
+* **s3:** a presigned request is refused before the moment it was signed. Only the expiry was
+  checked, so a URL minted for tomorrow worked today. The fifteen-minute skew tolerance
+  applies in both directions, so a client a few minutes fast is still served.
+* **rate-limit:** the entry dropped at capacity is the one closest to expiry. The store's own
+  comment said the oldest entry is dropped, but `HashMap::keys().next()` returns whatever the
+  hash order happens to put first, so the counter of the client currently being throttled
+  could be discarded and its budget handed back.
 * **s3:** multipart abort verifies the upload ID is for the requested bucket/key and is still
   active before deleting parts; mismatches return `NoSuchUpload`. Completion rejects non-final
   parts under S3's 5 MiB minimum. `max-keys=0` returns an empty page, and ListObjectsV2 uses
