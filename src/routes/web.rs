@@ -59,6 +59,33 @@ pub fn routes(route: &mut Router) {
     // every upload from the bucket page answered 404.
     route.post("/app/{orgSlug}/b/{bucketName}/upload", handlers::bucket_upload::upload);
 
+    // The dashboard's write endpoints.
+    //
+    // Every control on the dashboard and bucket pages posts to one of these, and none of
+    // them was registered — so "New bucket", the revoke-key button and the delete/move
+    // actions all answered 403 against production while the pages rendered perfectly. The
+    // services in `services::usage` already implemented the work; these routes are the HTTP
+    // layer that was missing. They are POST/DELETE in the `web` group, so each carries the
+    // CSRF token like every other page mutation.
+    route.post("/app/{orgSlug}/buckets", handlers::console::create_bucket);
+    route.delete("/app/{orgSlug}/buckets/{bucketName}", handlers::console::delete_bucket);
+    route.post(
+        "/app/{orgSlug}/buckets/{bucketName}/move",
+        handlers::console::move_object,
+    );
+    route.delete(
+        "/app/{orgSlug}/buckets/{bucketName}/objects/{*key}",
+        handlers::console::delete_object,
+    );
+    route.post("/app/{orgSlug}/credentials", handlers::console::create_credential);
+    route.delete("/app/{orgSlug}/credentials/{id}", handlers::console::delete_credential);
+
+    // Signing out, from the shell's account menu.
+    //
+    // `actions.ts::logout` posts here and only `/api/v1/auth/logout` existed, so the button
+    // answered 403 and the visitor stayed signed in.
+    route.post("/logout", handlers::console::logout);
+
     // Public download links: `/f/<public_id>` and `/f/<token>.<ext>`. Static prefix, so it
     // cannot collide with a bucket name.
     route.get("/f/{id}", handlers::download::show);

@@ -57,6 +57,7 @@ describe('preview subjects', () => {
     test('maps a bucket object, using the caller-supplied download URL as both src and link', () => {
         const object: ObjectSummary = {
             key: 'images/a.png',
+            publicId: 'V1StGXR8_Z5jdHi6B-myT',
             name: 'a.png',
             mimeType: 'image/png',
             sizeBytes: 42,
@@ -78,6 +79,7 @@ describe('preview subjects', () => {
     test('falls back to the key basename when the object carries no name', () => {
         const object: ObjectSummary = {
             key: 'deep/path/clip.mp4',
+            publicId: 'V1StGXR8_Z5jdHi6B-myT',
             name: null,
             mimeType: null,
             sizeBytes: 7,

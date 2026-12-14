@@ -47,6 +47,7 @@ rand = "0.9"
 async-trait = "0.1"
 serde_urlencoded = "0.7"
 tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "compression-br", "compression-zstd"] }
 tempfile = "3"
 infer = "0.19"
 

@@ -250,7 +250,7 @@ function SlotRow({ slot }: { slot: Slot }): React.JSX.Element {
                             readOnly
                             value={slot.result.download_url}
                             aria-label={`Download link for ${slot.result.file_name}`}
-                            className="min-w-0 flex-1 rounded-md border border-hairline bg-panel-2 px-2 py-1 font-mono text-xs text-ink-soft"
+                            className="min-w-0 flex-1 rounded-md border border-hairline bg-panel-inset px-2 py-1 font-mono text-xs text-ink-soft"
                             onFocus={(event) => event.currentTarget.select()}
                         />
 
@@ -330,11 +330,22 @@ export function PublicUploader({ onUploaded }: PublicUploaderProps): React.JSX.E
 
     return (
         <section className="panel p-4" aria-label="Upload files">
+            {/*
+              The dashed outline belongs to ui-sdk's dropzone, which already draws
+              `1px dashed var(--ui-input)`. Wrapping it in a second `border-dashed` drew two
+              concentric dashed rectangles — visible in the screenshot as a doubled edge.
+              The wrapper therefore carries only the tint and the radius; the dropzone owns
+              the border.
+
+              `max-w-none` undoes ui-sdk's `max-width: 24rem` on `[data-slot="file-input"]`.
+              Measured on production: the dropzone was 384px inside a 1232px panel, so ~70%
+              of the card was dead space. The cap suits a sidebar form, not a full-width card.
+            */}
             <FileInput
                 controller={picker}
                 multiple
                 onValueChange={(files: File[]) => void start(files)}
-                className="rounded-lg border border-dashed border-hairline bg-panel-2 p-4"
+                className="max-w-none rounded-lg bg-panel-inset p-4"
             >
                 <FileInputDropzone className="flex flex-col items-center gap-2 py-6 text-center">
                     <CloudUpload className="size-7 text-ink-faint" aria-hidden="true" />

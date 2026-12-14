@@ -9,12 +9,12 @@
  *
  *   Encountered a script tag while rendering React component.
  *
- * The pre-paint work that script did is already done by the inline script in
- * `index.html`, which runs before the bundle is parsed and cannot be beaten by
- * anything React does later. What is left for the app is to (a) keep the class
- * in sync when the user toggles or the OS preference changes, and (b) expose the
- * resolved value so the toggle can show the right icon. That is a store, not a
- * provider, and it is the same TanStack `Store` the rest of the app reads.
+ * The pre-paint work that script did is handled by an inline script in the root view
+ * (`resources/views/app.html`), which runs before the bundle is parsed and cannot be beaten
+ * by anything React does later. What is left for the app is to (a) keep the class in sync
+ * when the user toggles or the OS preference changes, and (b) expose the resolved value so
+ * the toggle can show the right icon. That is a store, not a provider, and it is the same
+ * TanStack `Store` the rest of the app reads.
  *
  * ## Three states, not two
  *
@@ -29,7 +29,7 @@ import { Store } from '@tanstack/store';
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
-/** The key `index.html` reads before first paint. Changing it breaks the handoff. */
+/** The key the inline script in `resources/views/app.html` reads before first paint. */
 const STORAGE_KEY = 'theme';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 

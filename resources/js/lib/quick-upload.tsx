@@ -222,7 +222,7 @@ export function QuickUpload({ orgSlug, bucket, prefix }: QuickUploadProps): Reac
                 controller={picker}
                 multiple
                 onValueChange={(files: File[]) => void start(files)}
-                className="rounded-lg border border-dashed border-hairline bg-panel-2 p-4"
+                className="max-w-none rounded-lg bg-panel-inset p-4"
             >
                 <FileInputDropzone className="flex flex-col items-center gap-2 py-4 text-center">
                     <CloudUpload className="size-6 text-ink-faint" aria-hidden="true" />

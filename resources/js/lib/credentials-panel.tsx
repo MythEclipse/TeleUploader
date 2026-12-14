@@ -114,7 +114,16 @@ export function CredentialsPanel({
                     />
                 </div>
             ) : (
-                <table className="w-full text-sm">
+                /*
+                  `overflow-x-auto` rather than letting the table push the page wide.
+
+                  Three date columns plus an access key have a minimum width that a 390px
+                  phone cannot satisfy — measured: the table laid out at 380px inside a 358px
+                  panel and scrolled the whole document 7px sideways. A table that scrolls
+                  inside its own card keeps the page still.
+                */
+                <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
                     <thead>
                         <tr className="border-b border-hairline text-left text-xs text-ink-faint">
                             <th className="px-4 py-2 font-medium">Access key</th>
@@ -173,7 +182,8 @@ export function CredentialsPanel({
                             </tr>
                         ))}
                     </tbody>
-                </table>
+                    </table>
+                </div>
             )}
         </section>
     );

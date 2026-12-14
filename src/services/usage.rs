@@ -431,6 +431,12 @@ pub async fn list_objects(
 
         files.push(json!({
             "key": key,
+            // The download address is `/f/<public_id>`, not `/f/<key>`.
+            //
+            // `download::serve` resolves its id against `files.public_id`; an S3 key matches
+            // no row, so a link built from `key` answered 404 for every object. The page needs
+            // this id and the key is not a substitute for it.
+            "publicId": object.public_id,
             "name": object.file_name,
             "sizeBytes": object.size_bytes,
             "humanSize": format_bytes(object.size_bytes),

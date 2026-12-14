@@ -22,7 +22,7 @@ import { EmptyState } from '@/lib/components';
 import { formatDate, formatSize } from '@/lib/format';
 import { parentPrefix } from '@/lib/prefix';
 import { QuickUpload } from '@/lib/quick-upload';
-import type { BucketSummary, ObjectSummary, Organization } from '@/lib/types';
+import type { BucketSummary, ObjectListing, Organization } from '@/lib/types';
 
 export interface BucketProps {
     readonly orgSlug: string;
@@ -30,11 +30,16 @@ export interface BucketProps {
     readonly prefix: string;
     readonly organization: Organization;
     readonly buckets: readonly BucketSummary[];
-    readonly objects: {
-        readonly objects: readonly ObjectSummary[];
-        readonly prefixes: readonly string[];
-        readonly truncated?: boolean;
-    };
+    /**
+     * The listing, exactly as `services::usage::list_objects` builds it.
+     *
+     * This used to be typed as `{ objects, prefixes, truncated }` — a shape the server has
+     * never sent. The handler returns `{ bucket, prefix, folders, files }`, so `objects.objects`
+     * was `undefined` and the first `files.length` threw: the bucket page crashed for every
+     * signed-in visitor. `ObjectListing` in `lib/types` already described the real shape; this
+     * page just was not using it.
+     */
+    readonly objects: ObjectListing;
 }
 
 export default function Bucket({
@@ -43,7 +48,8 @@ export default function Bucket({
     prefix,
     objects,
 }: BucketProps): React.JSX.Element {
-    const { objects: files, prefixes, truncated } = objects;
+    const files = objects.files;
+    const prefixes = objects.folders;
 
     /** Navigates to a folder by rewriting only the prefix, so the route stays the same. */
     const openPrefix = (nextPrefix: string): void => {
@@ -130,7 +136,7 @@ export default function Bucket({
                                     return (
                                         <tr
                                             key={folder}
-                                            className="cursor-pointer border-b border-hairline last:border-0 hover:bg-panel-2"
+                                            className="cursor-pointer border-b border-hairline last:border-0 hover:bg-panel-hover"
                                             onClick={() => openPrefix(folder)}
                                         >
                                             <td className="px-4 py-2.5">
@@ -151,14 +157,11 @@ export default function Bucket({
                                 {files.map((file) => (
                                     <tr
                                         key={file.key}
-                                        className="border-b border-hairline last:border-0 hover:bg-panel-2"
+                                        className="border-b border-hairline last:border-0 hover:bg-panel-hover"
                                     >
                                         <td className="px-4 py-2.5">
                                             <a
-                                                href={`/f/${file.key
-                                                    .split('/')
-                                                    .map(encodeURIComponent)
-                                                    .join('/')}`}
+                                                href={`/f/${encodeURIComponent(file.publicId)}`}
                                                 className="text-ink no-underline hover:text-brand"
                                             >
                                                 {file.key.replace(prefix, '')}
@@ -174,12 +177,6 @@ export default function Bucket({
                                 ))}
                             </tbody>
                         </table>
-
-                        {truncated ? (
-                            <p className="border-t border-hairline px-4 py-2 text-xs text-ink-faint">
-                                Showing the first page of results. Narrow the prefix to see more.
-                            </p>
-                        ) : null}
                     </div>
                 )}
             </div>

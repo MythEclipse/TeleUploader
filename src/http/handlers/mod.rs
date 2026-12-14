@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod auth;
 pub mod bucket_upload;
+pub mod console;
 pub mod download;
 pub mod health;
 pub mod pages;

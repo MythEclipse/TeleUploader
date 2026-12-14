@@ -21,6 +21,7 @@
 import { useStore } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
 import { Copy, Download, Eye, Files } from 'lucide-react';
+import { lazy, Suspense } from 'react';
 import { Button } from '../components/ui/button';
 import {
   Table,
@@ -35,8 +36,24 @@ import {
 import { EmptyState, FileTypeIcon } from './components';
 import { formatDate, formatMime, formatSize } from './format';
 import { previewSubjectOfPublicFile, publicFilePreviewKind, stepIndex } from './media-preview';
-import { MediaPreviewDialog } from './media-preview-dialog';
 import type { PublicFile } from './types';
+
+/*
+  The preview dialog is fetched on the first click, not with the page.
+
+  It is the largest thing this page pulls in — the ui-sdk dialog primitive plus the sheet
+  presentation, 40 kB raw / 14.5 kB gzipped — and the overwhelming majority of visits to the
+  landing page never open it: they browse the list or upload something. Importing it
+  statically put all of that in `Home`'s critical path for a feature behind a click, so the
+  first paint of the file list paid for a dialog nobody had asked to see.
+
+  The fallback is `null` rather than a spinner: the chunk is small and arrives well inside the
+  time it takes to notice, and a spinner that appears for two frames is worse than a beat of
+  nothing.
+*/
+const MediaPreviewDialog = lazy(() =>
+  import('./media-preview-dialog').then((module) => ({ default: module.MediaPreviewDialog })),
+);
 
 interface PublicFileUiState {
   /** Index into `files`, or `null` when the dialog is closed. */
@@ -122,7 +139,17 @@ export function PublicFileTable({ files }: PublicFileTableProps): React.JSX.Elem
                 <TableRow key={file.publicId}>
                   <TableCell className="max-w-0">
                     <div className="flex items-center gap-3">
-                      <FileTypeIcon mimeType={file.mimeType ?? 'application/octet-stream'} />
+                      {/*
+                        Hidden below `sm`. At 390px the 32px tile plus its gap came out of
+                        the one column that needs the room, and the measured result was
+                        "screensh…" for a file whose full name is the only way to tell it
+                        from its neighbour. The icon is a scanning aid, not information, so
+                        it is the first thing to go when width is scarce.
+                      */}
+                      <FileTypeIcon
+                        mimeType={file.mimeType ?? 'application/octet-stream'}
+                        className="hidden sm:flex"
+                      />
                       {previewKind ? (
                         /*
                           The name IS the preview affordance for a playable
@@ -167,6 +194,14 @@ export function PublicFileTable({ files }: PublicFileTableProps): React.JSX.Elem
                     {formatDate(file.createdAt)}
                   </TableCell>
                   <TableCell>
+                    {/*
+                      One action on a phone, three on a wider screen.
+
+                      Copy-link and download both open the same URL, so at 390px they were
+                      two 28px targets for one outcome, squeezed against the right edge and
+                      taking the width the filename needed. Below `sm` only Download is
+                      shown; the copy affordance returns with the room for it.
+                    */}
                     <div className="flex items-center justify-end gap-0.5">
                       {previewKind ? (
                         <Button
@@ -183,6 +218,7 @@ export function PublicFileTable({ files }: PublicFileTableProps): React.JSX.Elem
                       <Button
                         variant="ghost"
                         size="iconSm"
+                        className="hidden sm:inline-flex"
                         onClick={() => {
                           void navigator.clipboard.writeText(file.downloadUrl);
                         }}
@@ -215,19 +251,21 @@ export function PublicFileTable({ files }: PublicFileTableProps): React.JSX.Elem
       </TableWrap>
 
       {current && currentKind ? (
-        <MediaPreviewDialog
-          subject={previewSubjectOfPublicFile(current)}
-          kind={currentKind}
-          position={{
-            index: Math.max(currentPreviewableIndex, 0),
-            total: previewable.length,
-          }}
-          failed={previewFailed}
-          onError={() => patchPublicFileUi({ previewFailed: true })}
-          onPrevious={() => step(-1)}
-          onNext={() => step(1)}
-          onClose={() => patchPublicFileUi({ previewIndex: null, previewFailed: false })}
-        />
+        <Suspense fallback={null}>
+          <MediaPreviewDialog
+            subject={previewSubjectOfPublicFile(current)}
+            kind={currentKind}
+            position={{
+              index: Math.max(currentPreviewableIndex, 0),
+              total: previewable.length,
+            }}
+            failed={previewFailed}
+            onError={() => patchPublicFileUi({ previewFailed: true })}
+            onPrevious={() => step(-1)}
+            onNext={() => step(1)}
+            onClose={() => patchPublicFileUi({ previewIndex: null, previewFailed: false })}
+          />
+        </Suspense>
       ) : null}
     </>
   );

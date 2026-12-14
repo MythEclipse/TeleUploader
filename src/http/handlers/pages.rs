@@ -125,6 +125,16 @@ pub async fn dashboard(
         .await
         .map_err(laravel::Error::msg)?;
 
+    // A key issued moments ago, shown once.
+    //
+    // `pull` removes the value as it reads it, so the secret reaches exactly one render and
+    // is gone from the session afterwards. A page reload or a back-navigation shows nothing,
+    // which is the point: the stored row has no recoverable secret.
+    let issued_credential = request
+        .session()
+        .ok()
+        .and_then(|session| session.pull::<serde_json::Value>("issuedCredential"));
+
     Ok(inertia::render(
         "Dashboard",
         props! {
@@ -133,6 +143,7 @@ pub async fn dashboard(
             usage,
             endpoint,
             credentials,
+            issued_credential,
         },
     )
     .into_response())

@@ -50,6 +50,8 @@ export interface BucketSummary {
 /** One object in a bucket listing — `list_objects`. */
 export interface ObjectSummary {
     readonly key: string;
+    /** The `/f/<id>` download id. Not the key: `download::serve` resolves this against `public_id`. */
+    readonly publicId: string;
     readonly name: string | null;
     readonly sizeBytes: number;
     readonly humanSize: string;
@@ -82,13 +84,29 @@ export interface StorageEndpoint {
     readonly pathStyle: boolean;
 }
 
-/** One S3 key pair — `list_credentials`. Never carries the secret. */
+/** One S3 key pair as listed — never carries the secret. */
 export interface CredentialSummary {
     readonly id: string;
     readonly accessKey: string;
     readonly label: string | null;
     readonly createdAt: string | null;
     readonly lastUsedAt: string | null;
+}
+
+/**
+ * A key pair that was issued moments ago, with its secret.
+ *
+ * This arrives exactly once, as the `issuedCredential` prop on the render that follows the
+ * POST: the server reads it out of the session and removes it in the same step, so a reload
+ * or a back-navigation produces `null`. That is why it is a separate type from
+ * `CredentialSummary` — the listing can never have a secret, and modelling them as one shape
+ * would let a component believe a listed key has one.
+ */
+export interface IssuedCredential {
+    readonly id: string;
+    readonly accessKey: string;
+    readonly secretKey: string;
+    readonly label: string | null;
 }
 
 /** The object listing the bucket page receives — `list_objects`. */

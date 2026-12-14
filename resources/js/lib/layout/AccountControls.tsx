@@ -30,7 +30,7 @@ export function AccountControls(): React.JSX.Element {
 
     if (!auth.signedIn) {
         return auth.googleEnabled ? (
-            <Button variant="primary" size="sm" render={<a href="/login" />}>
+            <Button variant="primary" size="sm" render={<a href="/app/login" />}>
                 Sign in
             </Button>
         ) : (

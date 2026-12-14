@@ -75,6 +75,26 @@ pub fn configure() -> ApplicationBuilder {
                 .clone()
                 .expect("TeleUploaderSection must load TeleUploaderConfig");
 
+            // Compression, on every response.
+            //
+            // Measured against production before this existed: no response carried a
+            // `content-encoding` even when the client asked for one. The home page shipped
+            // 105,888 bytes of HTML that gzip makes 35,081, the stylesheet 132,931 → 19,217,
+            // and the entry bundle 417,288 → 131,978 — roughly 4x less data on a cold visit
+            // for a change that costs one layer.
+            //
+            // `CompressionLayer` is the layer the framework documents for exactly this
+            // (`middleware/pipeline.rs`). Its default predicate already skips what must not be
+            // compressed: responses that are already encoded, tiny bodies where the header
+            // costs more than it saves, and content types that are compressed by definition
+            // (images, video, zip). It also skips range requests, which matters here because
+            // S3 GETs are range requests and a re-encoded range would corrupt the object.
+            //
+            // It is appended to the GLOBAL group rather than `web`, so the asset route and the
+            // S3 data plane get it too — the 417 KB bundle is the single largest thing a
+            // visitor downloads.
+            middleware.append(laravel::http::layer(tower_http::compression::CompressionLayer::new()));
+
             // Inertia, on the `web` group. This is what makes a page a server-rendered
             // component rather than a JSON fetch: the middleware shares the auth props every
             // page needs, answers an Inertia visit with a page object instead of a document,

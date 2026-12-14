@@ -61,14 +61,14 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                         <span className="text-[0.9375rem]">{appName}</span>
                     </Link>
 
-                    <nav aria-label="Primary" className="flex items-center gap-0.5">
+                    <nav aria-label="Primary" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
                         <Link href="/" aria-current={onFiles ? 'page' : undefined} className="nav-link">
                             <Files aria-hidden="true" />
-                            Files
+                            <span className="hidden sm:inline">Files</span>
                         </Link>
                         <Link href="/upload" aria-current={onUpload ? 'page' : undefined} className="nav-link">
                             <UploadIcon aria-hidden="true" />
-                            Upload
+                            <span className="hidden sm:inline">Upload</span>
                         </Link>
                         {dashboardHref ? (
                             <Link
@@ -77,14 +77,14 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                                 className="nav-link"
                             >
                                 <LayoutDashboard aria-hidden="true" />
-                                Dashboard
+                                <span className="hidden sm:inline">Dashboard</span>
                             </Link>
                         ) : null}
                     </nav>
 
                     <div className="flex-1" />
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                         <OrgSwitcher />
                         <ThemeToggle />
                         <AccountControls />

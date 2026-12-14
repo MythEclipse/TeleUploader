@@ -3,11 +3,24 @@ import { createInertiaApp, router } from '@inertiajs/react';
 import type { ComponentType } from 'react';
 
 import { Shell } from '@/lib/layout/Shell';
+import { startTheme } from '@/lib/theme';
+
+// Start the theme store before the app mounts.
+//
+// The class itself is already on `<html>` — the inline script in `app.html` put it there
+// before first paint, which is the only way to avoid a flash. What this call adds is the
+// store: without it `themeStore` sits at its `light`/`system` defaults, so the toggle's icon
+// and label disagree with the page (a dark page offering "Switch to dark theme") and an OS
+// preference change never reaches the document. The two mechanisms share one storage key;
+// `theme.ts` documents the split.
+startTheme();
 
 void createInertiaApp({
     serverHead: true,
     progress: {
-        color: '#7c5cff',
+        // The brand token as sRGB, so the loading bar matches the buttons under it. It was
+        // `#7c5cff`, a violet that appears nowhere else in the palette.
+        color: '#3451ca',
     },
 
     /**
