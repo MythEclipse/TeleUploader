@@ -35,8 +35,8 @@
 #                 bootstrap organization. Without it every S3 client gets 403
 #                 while /health answers 200 — the S3 surface has NO environment
 #                 fallback.
-#   - the SPA:    WEB_DIST_PATH must point at a directory containing index.html
-#                 or every dashboard route 404s while the deploy reports success.
+#   - the pages:  APP_BASE_PATH must point at the root holding public/ (the Inertia
+#                 assets) or every dashboard route 404s while /health answers 200.
 #
 # Run them from wherever the environment lives (systemd uses bws-exec; a
 # container needs an env_file or a secrets mount) and verify /health, / and a
@@ -76,9 +76,10 @@ services:
       - S3_SECRET_KEY=${S3_SECRET_KEY}
       - S3_DEFAULT_REGION=${S3_DEFAULT_REGION:-us-east-1}
       - S3_VHOST_DOMAINS=${S3_VHOST_DOMAINS:-upload.asepharyana.my.id,asepharyana.web.id}
-      # Absolute path inside the image, matching where the Dockerfile installs
-      # the SPA beside the bundle. Unset, the API serves without the dashboard.
-      - WEB_DIST_PATH=/usr/src/app/dist/web
+      # The root the framework resolves public/, resources/ and storage/ against,
+      # matching where the Dockerfile installs them. Unset, the API serves without
+      # the dashboard.
+      - APP_BASE_PATH=/opt/teleuploader
     security_opt:
       - no-new-privileges:true
     read_only: true

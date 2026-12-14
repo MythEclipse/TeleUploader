@@ -92,6 +92,13 @@ jobs:
       - name: Dashboard typecheck
         run: npm run types:check
 
+      # The frontend tests run under bun, which is what `npm test` invokes. Installing it
+      # is the point of this step: without it the test command exits 127 and the gate fails
+      # on a missing runtime rather than on a failing test.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Dashboard tests
         run: npm test
 
