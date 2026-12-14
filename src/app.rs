@@ -35,7 +35,7 @@ pub fn configure() -> ApplicationBuilder {
             // by Arc where the S3 path needs to clone it into a stream.
             services.instance(pool);
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
             // THREE GROUPS, AND THE THIRD IS LOAD-BEARING.
             //
             // `web` runs PreventRequestForgery, which rejects any non-GET request without a
@@ -51,9 +51,20 @@ pub fn configure() -> ApplicationBuilder {
             //
             // Order still matters: `web` is registered first so its specific routes are
             // matched before the S3 catch-all, and the S3 group is last.
+            //
+            // The public uploader's body ceiling is read here, from the same section the
+            // handler reads, so the route's pre-body limit and the handler's own check cannot
+            // disagree — one authority, one number.
+            let max_request_body_bytes = config
+                .section::<crate::config::teleuploader::TeleUploaderSection>()
+                .config
+                .clone()
+                .expect("TeleUploaderSection must load TeleUploaderConfig")
+                .max_request_body_bytes;
+
             routing
                 .web(routes::web::routes)
-                .api(routes::api::routes)
+                .api(move |route| routes::api::routes(route, max_request_body_bytes))
                 .routes(routes::s3::routes)
                 .health("/up");
         })

@@ -43,6 +43,14 @@ pub fn routes(route: &mut Router) {
     route.get("/app/{orgSlug}/dashboard", handlers::pages::dashboard);
     route.get("/app/{orgSlug}/b/{bucketName}", handlers::pages::bucket);
 
+    // Uploading into a bucket from the dashboard.
+    //
+    // This is a POST in the `web` group, so it carries a CSRF token like every other page
+    // mutation, and the handler resolves the tenant from the session. It replaces the
+    // presign flow `QuickUpload` used to call — a route that never existed in this port, so
+    // every upload from the bucket page answered 404.
+    route.post("/app/{orgSlug}/b/{bucketName}/upload", handlers::bucket_upload::upload);
+
     // Public download links: `/f/<public_id>` and `/f/<token>.<ext>`. Static prefix, so it
     // cannot collide with a bucket name.
     route.get("/f/{id}", handlers::download::show);

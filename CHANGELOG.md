@@ -23,6 +23,25 @@ history, and the release sections below are reconstructed from it.
   decides what a page sees.
 * **web:** the public explorer reads its rows as a page prop (`usage::public_files`), which
   is the bucket-less file listing the SPA used to fetch.
+* **api:** `POST /api/upload` is restored — the public uploader the TypeScript service
+  exposed and the port dropped while keeping the home page's form. It accepts
+  `multipart/form-data` (`file`, optional `fileName`) and `application/json`
+  (`{file: base64, fileName}`), answers `{public_id, file_name, mime_type, size_bytes,
+  file_type, created_at, download_url}`, and needs no session. It lives in the `api` group
+  so `PreventRequestForgery` does not demand a CSRF token a visitor has no way to obtain,
+  and its body ceiling is read from `MAX_REQUEST_BODY_BYTES` rather than a constant.
+* **web:** the public uploader is a page surface (`resources/js/lib/public-uploader.tsx`),
+  mounted on `/` above the file list. Drop or choose files, watch per-file progress, then
+  copy the absolute `/f/<id>` link the server returns. It refreshes the listing once per
+  batch, not once per file.
+* **storage:** a public upload always writes its `file_parts` rows, including a single-chunk
+  one. The TypeScript `storeStateless` skipped them when `!single`, which is what left 7,298
+  bucket-less rows with no parts to serve from.
+* **api:** `POST /app/{orgSlug}/b/{bucketName}/upload` is the dashboard's bucket upload. It
+  is a CSRF-protected multipart POST that resolves the tenant from the session and stores
+  the bytes through `object::write_object`, so a bucket upload has the same chunking and
+  `file_parts` shape as an S3 `PutObject`. It replaces the presign call `QuickUpload` made to
+  a route that never existed in this port.
 
 ### Changed
 
@@ -47,6 +66,28 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **download:** `/f/<token>` decodes the TypeScript v3 wire layout. The TS service sealed
+  `version | nonce | tag | sealed`; the port only understood `version | nonce | sealed`, so
+  it fed the TS tag to AES-GCM as the first 16 bytes of ciphertext and answered `InvalidTag`
+  for every one. Both layouts share the version byte, key and nonce length, so nothing in
+  the header separates them: the decoder now tries its own layout, then the TS one. Measured
+  before the fix: 2,320 of the 7,316 bucket-less `public_id`s are TS v3 tokens and the port
+  decoded **zero** of them. Verified against the live key on the reported link — it decrypts
+  to one part, 56,138 bytes, `screenshot-2026-12-12_14-57-26-brave-browser.png`, `image/png`,
+  no trailing bytes.
+* **download:** a row with no `file_parts` rows is served from its own `telegram_file_id`
+  instead of answering 410. The TypeScript `storeStateless` persisted parts only for a
+  multi-chunk upload, so 4,787 bucket-less rows carry a valid document reference and nothing
+  in `file_parts`; they answered 410 while Telegram still served the bytes. Archive-entry
+  rows are excluded and still answer 410 with a message that names the real reason, because
+  their `telegram_file_id` points at the containing ZIP — serving it would hand back a ZIP
+  under the entry's name (measured: 2,511 such rows, all with a size that differs from the
+  archive's).
+* **upload:** an image is stored as a Telegram `document`, never as an `animation`. The
+  TypeScript `getFileType` matched `gif` inside a caption its one caller filled with the file
+  name, so every GIF became an `animation` and Telegram re-encoded it to MP4 — which then
+  served H.264 under `Content-Type: image/gif` with a `.gif` name. The classification now
+  comes from the MIME type alone, and only `video/*` and `audio/*` keep a media type.
 * **web:** the dashboard's assets are served instead of being swallowed by the S3 catch-all.
   The framework serves `public/` as the router's fallback, which runs only for a request no
   route matched — and `any("/{*path}")` matches every path, so `GET /build/assets/app-…` was

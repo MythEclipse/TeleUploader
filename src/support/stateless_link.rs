@@ -277,6 +277,17 @@ fn mac(body: &[u8], secret: &str) -> Vec<u8> {
     mac.finalize().into_bytes()[..MAC_BYTES].to_vec()
 }
 
+/// Opens one AES-256-GCM sealed body, or `None` when the tag does not verify.
+///
+/// Split out so [`decode`] can try two wire layouts against the same key and nonce without
+/// rebuilding the cipher each time. The nonce is already length-checked by the caller, and a
+/// `None` here is indistinguishable from any other decode failure by design.
+fn decrypt(cipher: &Aes256Gcm, nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    cipher
+        .decrypt(&Nonce::try_from(nonce).expect("12 bytes is a valid GCM nonce"), sealed)
+        .ok()
+}
+
 /// Encodes the payload body: everything except the version byte and the MAC or seal.
 ///
 /// Shared by v2 (emitted verbatim) and v3 (encrypted). One writer means the two versions
@@ -462,11 +473,42 @@ pub fn decode(token: &str, secret: &str) -> Option<StatelessPayload> {
         let sealed = &raw[1 + NONCE_BYTES..];
 
         let cipher = Aes256Gcm::new_from_slice(&cipher_key(secret)).ok()?;
-        let plain = cipher
-            .decrypt(&Nonce::try_from(nonce).expect("12 bytes is a valid GCM nonce"), sealed)
-            .ok()?;
 
-        return decode_body(&plain, 3).ok();
+        // TWO WIRE LAYOUTS SHARE THE VERSION BYTE, AND BOTH MUST DECODE.
+        //
+        // The TypeScript service wrote `version | nonce | tag | sealed` — the GCM tag in
+        // its own field, between the nonce and the ciphertext. This port wrote
+        // `version | nonce | sealed`, where `sealed` is `ciphertext | tag` as the
+        // `aes-gcm` crate produces it. Both start `03` and both use the same key and
+        // nonce length, so nothing in the header separates them.
+        //
+        // Measured in production: 2,320 of the 7,316 bucket-less `public_id`s are TS v3
+        // tokens, and the port decoded ZERO of them — `InvalidTag` every time, because it
+        // fed the 16-byte TS tag to GCM as the first 16 bytes of ciphertext. Those links
+        // had all been issued to real users and every one of them was broken.
+        //
+        // So try the port's own layout first, then the TS one. A tag mismatch is not a
+        // distinguishable failure to the caller — `decode` answers `None` for any
+        // failure — so the only cost of the second attempt is one extra AES-GCM
+        // verification on a token that was going to fail anyway.
+        if let Some(plain) = decrypt(&cipher, nonce, sealed) {
+            return decode_body(&plain, 3).ok();
+        }
+
+        // TS layout: the tag is its own 16-byte field at `[13..29]`, and the ciphertext
+        // follows. GCM expects `ciphertext | tag`, so reassemble it in that order.
+        let ts_tag = &raw[1 + NONCE_BYTES..1 + NONCE_BYTES + TAG_BYTES];
+        let ts_sealed = &raw[1 + NONCE_BYTES + TAG_BYTES..];
+
+        let mut reordered = Vec::with_capacity(ts_sealed.len() + TAG_BYTES);
+        reordered.extend_from_slice(ts_sealed);
+        reordered.extend_from_slice(ts_tag);
+
+        if let Some(plain) = decrypt(&cipher, nonce, &reordered) {
+            return decode_body(&plain, 3).ok();
+        }
+
+        return None;
     }
 
     // v1 / v2: signed, in the clear.
@@ -592,6 +634,60 @@ mod tests {
         let token = encode(&payload, "secret").expect("encodes");
         let decoded = decode(&token, "secret").expect("decodes");
         assert_eq!(decoded, payload);
+    }
+
+    /// A v3 token in the TYPESCRIPT wire layout must decode.
+    ///
+    /// This is the regression that mattered: 2,320 live links were issued by the TS service,
+    /// which writes `version | nonce | tag | sealed`, and the port only understood
+    /// `version | nonce | sealed`. Every one of those links answered 410. The two layouts
+    /// share the version byte, key, and nonce length, so nothing in the header separates
+    /// them — the only way to tell is to try.
+    #[test]
+    fn decodes_the_typescript_wire_layout() {
+        let payload = sample();
+        let secret = "secret";
+
+        // Encode with this crate, then rewrite the body into the TS order: pull the trailing
+        // 16-byte GCM tag out of `sealed` and move it in front of the ciphertext.
+        let token = encode(&payload, secret).expect("encodes");
+        let mut raw = base64url_decode(&token).expect("token is base64url");
+        assert_eq!(raw[0], VERSION);
+
+        let body = &raw[1..];
+        let split = body.len() - TAG_BYTES;
+        let tag = &body[split..];
+
+        let mut ts_raw = Vec::with_capacity(raw.len());
+        ts_raw.push(VERSION);
+        ts_raw.extend_from_slice(&body[..NONCE_BYTES]);
+        ts_raw.extend_from_slice(tag);
+        ts_raw.extend_from_slice(&body[NONCE_BYTES..split]);
+
+        // Guard the test itself: the rewrite must have produced the documented TS order.
+        // The ciphertext is `body` minus its nonce prefix and its trailing tag.
+        assert_eq!(&ts_raw[1..1 + NONCE_BYTES], &body[..NONCE_BYTES]);
+        assert_eq!(&ts_raw[1 + NONCE_BYTES..1 + NONCE_BYTES + TAG_BYTES], tag);
+        assert_eq!(&ts_raw[1 + NONCE_BYTES + TAG_BYTES..], &body[NONCE_BYTES..split]);
+
+        let ts_token = base64url_encode(&ts_raw);
+        let decoded = decode(&ts_token, secret).expect("a TS v3 token must decode");
+        assert_eq!(decoded, payload);
+
+        // The same token must still be rejected under a different secret: trying two layouts
+        // must not weaken authenticity.
+        assert!(decode(&ts_token, "other-secret").is_none());
+
+        raw.clear();
+    }
+
+    /// A body shorter than nonce+tag must not panic on the slice arithmetic.
+    #[test]
+    fn a_truncated_v3_body_is_refused_without_panicking() {
+        let mut raw = vec![VERSION];
+        raw.extend(std::iter::repeat_n(0_u8, NONCE_BYTES + TAG_BYTES));
+        let token = base64url_encode(&raw);
+        assert!(decode(&token, "secret").is_none());
     }
 
     #[test]

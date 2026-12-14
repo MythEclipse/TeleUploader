@@ -1,19 +1,23 @@
 /**
  * Upload into the bucket page's current prefix.
  *
- * ## Why this is a raw PUT and not an Inertia visit
+ * ## Why this posts to a page route and not an S3 presign
  *
- * An upload is a binary stream with progress events. Inertia visits carry form data through
- * an XHR it owns, but they do not expose upload progress, and a page render is the wrong
- * answer to a file that may take minutes. So an upload goes straight to the S3 surface —
- * the same endpoint `aws s3 cp` and rclone use — and the page reloads its props afterwards.
+ * This component used to call `/api/v1/buckets/{bucket}/presign`, expect `{url, headers}`,
+ * and PUT the file itself. That route has never existed in this port — `git log -S presign`
+ * finds only the deleted TypeScript client — so every upload from the bucket page answered
+ * 404 and the progress bar never left "signing".
  *
- * ## Why the credentials come from the session, not the clipboard
+ * Presigning is also the wrong shape here. It would require the browser to hold a
+ * short-lived S3 credential and speak SigV4, and the server would then verify a signature it
+ * minted. A plain authenticated `POST` with the file in a multipart form is one request, one
+ * CSRF check, and no credential in the browser at all.
+ *
+ * ## Why the credentials come from the session
  *
  * The bucket page is rendered for a signed-in member, so the server already knows who they
- * are. Signing the PUT happens server-side through a short-lived presign, which means no S3
- * secret ever reaches the browser. A client that pasted its own key would be a different
- * flow (and the credentials panel documents it separately).
+ * are. The handler resolves the tenant from the session and refuses a slug the caller is not
+ * a member of, so the URL cannot be used to write into someone else's bucket.
  *
  * ## Progress needs XHR
  *
@@ -21,7 +25,7 @@
  * place in the frontend where the older API is the correct choice.
  */
 
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useStore } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
 import {
@@ -35,6 +39,7 @@ import { CloudUpload, Loader2, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/primitive';
 import { formatSize } from '@/lib/format';
+import type { SharedProps } from '@/lib/types';
 
 /** One in-flight or finished upload. */
 interface Slot {
@@ -42,7 +47,7 @@ interface Slot {
     readonly name: string;
     readonly size: number;
     readonly loaded: number;
-    readonly phase: 'signing' | 'sending' | 'done' | 'failed';
+    readonly phase: 'sending' | 'done' | 'failed';
     readonly error: string | null;
 }
 
@@ -69,11 +74,37 @@ const patch = (change: Partial<UploadState>): void => {
 const keyFor = (prefix: string, name: string): string =>
     prefix ? `${prefix.replace(/\/?$/, '/')}${name}` : name;
 
+/** The error message a failed response carries, or a status-based fallback. */
+const readError = async (xhr: XMLHttpRequest): Promise<string> => {
+    try {
+        const body: unknown = JSON.parse(xhr.responseText);
+
+        if (typeof body === 'object' && body !== null) {
+            const record = body as Record<string, unknown>;
+
+            if (typeof record.error === 'string' && record.error.length > 0) return record.error;
+
+            if (typeof record.errors === 'object' && record.errors !== null) {
+                const messages = Object.values(record.errors as Record<string, unknown>)
+                    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+                    .filter((value): value is string => typeof value === 'string');
+
+                if (messages.length > 0) return messages.join(' ');
+            }
+        }
+    } catch {
+        // Not JSON: the status is all there is to report.
+    }
+
+    return `Upload failed (${xhr.status}).`;
+};
+
 /**
- * Signs and uploads one file.
+ * Uploads one file into the bucket.
  *
- * The presign is a page-independent JSON call: it answers with a URL and the headers the
- * PUT must carry. Nothing about it needs a page render, so it is a `fetch`.
+ * `FormData` sets the multipart boundary itself, so no `content-type` header is set — doing
+ * so by hand omits the boundary and the server cannot parse the form. The CSRF token comes
+ * from the shared props, because `PreventRequestForgery` refuses a POST without it.
  */
 const uploadOne = async (params: {
     file: File;
@@ -81,6 +112,7 @@ const uploadOne = async (params: {
     orgSlug: string;
     bucket: string;
     id: string;
+    csrfToken: string;
 }): Promise<void> => {
     const patchSlot = (change: Partial<Slot>): void => {
         patch({
@@ -88,69 +120,59 @@ const uploadOne = async (params: {
         });
     };
 
-    try {
-        const key = keyFor(params.prefix, params.file.name);
+    const form = new FormData();
+    form.append('file', params.file, params.file.name);
+    form.append('key', keyFor(params.prefix, params.file.name));
+    form.append('_token', params.csrfToken);
 
-        const signResponse = await fetch(
-            `/api/v1/buckets/${encodeURIComponent(params.bucket)}/presign?org=${encodeURIComponent(params.orgSlug)}`,
-            {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ key, contentType: params.file.type || 'application/octet-stream' }),
-            },
+    await new Promise<void>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        controllers.set(params.id, xhr);
+
+        xhr.open(
+            'POST',
+            `/app/${encodeURIComponent(params.orgSlug)}/b/${encodeURIComponent(params.bucket)}/upload`,
+            true,
         );
 
-        if (!signResponse.ok) {
-            patchSlot({ phase: 'failed', error: `Could not sign the upload (${signResponse.status}).` });
-            return;
-        }
+        // Same-origin, and the token above proves intent; this header makes the framework's
+        // same-origin check pass without depending on the browser sending it.
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
-        const signed: { url: string; headers?: Record<string, string> } = await signResponse.json();
-
-        patchSlot({ phase: 'sending' });
-
-        await new Promise<void>((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            controllers.set(params.id, xhr);
-
-            xhr.open('PUT', signed.url, true);
-            for (const [header, value] of Object.entries(signed.headers ?? {})) {
-                xhr.setRequestHeader(header, value);
-            }
-            if (params.file.type) xhr.setRequestHeader('content-type', params.file.type);
-
-            xhr.upload.addEventListener('progress', (event) => {
-                if (!event.lengthComputable) return;
-                patchSlot({ loaded: event.loaded });
-            });
-
-            xhr.addEventListener('load', () => {
-                if (xhr.status >= 200 && xhr.status < 300) {
-                    patchSlot({ phase: 'done', loaded: params.file.size });
-                    resolve();
-                } else {
-                    patchSlot({ phase: 'failed', error: `Upload failed (${xhr.status}).` });
-                    reject(new Error(`Upload failed (${xhr.status}).`));
-                }
-            });
-
-            xhr.addEventListener('error', () => {
-                patchSlot({ phase: 'failed', error: 'Upload failed: the network dropped.' });
-                reject(new Error('network'));
-            });
-
-            xhr.addEventListener('abort', () => {
-                patchSlot({ phase: 'failed', error: 'Cancelled.' });
-                reject(new Error('cancelled'));
-            });
-
-            xhr.send(params.file);
+        xhr.upload.addEventListener('progress', (event) => {
+            if (!event.lengthComputable) return;
+            patchSlot({ loaded: event.loaded });
         });
-    } catch {
-        // Each failure path already wrote its own message into the slot; nothing to add.
-    } finally {
-        controllers.delete(params.id);
-    }
+
+        xhr.addEventListener('load', () => {
+            controllers.delete(params.id);
+
+            if (xhr.status >= 200 && xhr.status < 300) {
+                patchSlot({ phase: 'done', loaded: params.file.size });
+                resolve();
+                return;
+            }
+
+            void readError(xhr).then((message) => {
+                patchSlot({ phase: 'failed', error: message });
+                resolve();
+            });
+        });
+
+        xhr.addEventListener('error', () => {
+            controllers.delete(params.id);
+            patchSlot({ phase: 'failed', error: 'Upload failed: the network dropped.' });
+            resolve();
+        });
+
+        xhr.addEventListener('abort', () => {
+            controllers.delete(params.id);
+            patchSlot({ phase: 'failed', error: 'Cancelled.' });
+            resolve();
+        });
+
+        xhr.send(form);
+    });
 };
 
 export interface QuickUploadProps {
@@ -161,7 +183,8 @@ export interface QuickUploadProps {
 
 export function QuickUpload({ orgSlug, bucket, prefix }: QuickUploadProps): React.JSX.Element {
     const slots = useStore(store, (state) => state.slots);
-    const active = slots.some((slot) => slot.phase === 'signing' || slot.phase === 'sending');
+    const active = slots.some((slot) => slot.phase === 'sending');
+    const { csrfToken } = usePage<SharedProps>().props;
 
     const start = async (files: readonly File[]): Promise<void> => {
         if (files.length === 0) return;
@@ -172,7 +195,7 @@ export function QuickUpload({ orgSlug, bucket, prefix }: QuickUploadProps): Reac
             name: file.name,
             size: file.size,
             loaded: 0,
-            phase: 'signing',
+            phase: 'sending',
             error: null,
         }));
 
@@ -183,7 +206,7 @@ export function QuickUpload({ orgSlug, bucket, prefix }: QuickUploadProps): Reac
         for (const [index, file] of files.entries()) {
             const slot = newSlots[index];
             if (!slot) continue;
-            await uploadOne({ file, prefix, orgSlug, bucket, id: slot.id });
+            await uploadOne({ file, prefix, orgSlug, bucket, id: slot.id, csrfToken });
         }
 
         // Refresh the page's props so the new objects appear. `only` keeps the reload to the
@@ -238,7 +261,7 @@ export function QuickUpload({ orgSlug, bucket, prefix }: QuickUploadProps): Reac
                                     {formatSize(slot.size)}
                                 </span>
 
-                                {slot.phase === 'signing' || slot.phase === 'sending' ? (
+                                {slot.phase === 'sending' ? (
                                     <Loader2
                                         className="size-3.5 animate-spin text-ink-faint"
                                         aria-label="Uploading"
