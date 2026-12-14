@@ -49,6 +49,12 @@ history, and the release sections below are reconstructed from it.
   wants instead of pulling and decoding the whole 19 MiB chunk; a server that ignores the
   header still answers correctly through the full-body fallback. Gzip parts keep the old
   path, because a decoder needs the stream from its first byte.
+* **upload:** request bodies, chunk buffers, compressed payloads and Telegram retry attempts
+  share one `bytes::Bytes` allocation instead of copying. `read_body_bytes` returns the
+  collected `Bytes`, `FileChunk::Bytes` and `maybe_compress_chunk` carry it through, and a
+  retry reuses the same buffer via `Part::stream_with_length`. `read_chunk` fills a chunk
+  with `BytesMut` across short reads and freezes it, and a full-part range read returns the
+  decoded part without copying.
 * **auth:** better-auth session resolution is one query, not two. The bridge from
   `auth_user.id` to the `users.id` UUID was a second round trip on every signed-in page
   render; it is now a `LEFT JOIN` in the same statement.
@@ -82,6 +88,10 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **s3:** multipart abort verifies the upload ID is for the requested bucket/key and is still
+  active before deleting parts; mismatches return `NoSuchUpload`. Completion rejects non-final
+  parts under S3's 5 MiB minimum. `max-keys=0` returns an empty page, and ListObjectsV2 uses
+  the standard `ListBucketResult` XML root.
 * **listing:** a prefix is matched literally. `_` and `%` in an S3 `prefix` or a folder
   path were passed to `LIKE` as wildcards, so `list-objects` with `prefix=2024_` also
   returned `2024X…`, and the dashboard's move treated `_` as "any character" — copying and
