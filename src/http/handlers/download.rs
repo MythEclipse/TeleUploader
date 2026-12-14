@@ -30,17 +30,29 @@ pub async fn show(config: Inject<TeleUploaderConfig>, pool: Inject<BotPool>, par
 }
 
 /// Serves a file by its `public_id`.
+///
+/// ## Why a failed decode falls through to the database
+///
+/// The two kinds of id are told apart by shape: a stateless token is a long base64url string,
+/// and a stored id is also a long base64url string — the stored ids in production run to 214
+/// characters, well past `MIN_TOKEN_LENGTH`. So "looks like a token" does not mean "is a
+/// token", and answering 404 when the decode fails is wrong: a perfectly valid stored id was
+/// being refused, and every public download link 404'd.
+///
+/// A token that decodes is served from the payload, with no query. Anything else — a short
+/// nanoid, a long stored id, a token signed with a different secret — is looked up in
+/// `files`, which is where the id came from in the first place.
 async fn serve(config: &TeleUploaderConfig, pool: &BotPool, id: &str) -> Response {
     let (token, _extension) = crate::support::stateless_link::split_token(id);
 
     // A stateless token carries everything needed, so a small upload costs no query.
-    if crate::support::stateless_link::is_stateless_token(token) {
-        if let Some(payload) = crate::support::stateless_link::decode(token, &config.stateless_link_secret) {
-            return serve_stateless(pool, &payload).await;
-        }
-        // A token that does not verify is not a file: answering 404 rather than 403 keeps a
-        // forged token from confirming that the format exists.
-        return Response::new((StatusCode::NOT_FOUND, "Not found"));
+    // A token that does not decode — because it was never a token, or was signed with a key
+    // this deployment does not hold — falls through to the database, where the id may still
+    // name a stored file.
+    if crate::support::stateless_link::is_stateless_token(token)
+        && let Some(payload) = crate::support::stateless_link::decode(token, &config.stateless_link_secret)
+    {
+        return serve_stateless(pool, &payload).await;
     }
 
     serve_stored(config, pool, token).await
@@ -160,4 +172,41 @@ pub async fn head(config: Inject<TeleUploaderConfig>, pool: Inject<BotPool>, par
     let mut response = show(config, pool, params).await;
     *response.body_mut() = axum::body::Body::empty();
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::support::stateless_link;
+
+    /// A stored `public_id` is long enough to look like a stateless token, and the two are
+    /// told apart by shape alone. This is the shape production actually holds — 214 base64url
+    /// characters — so the test would fail if the length rule ever narrowed past it.
+    const STORED_ID: &str = concat!(
+        "A4xcWNVRroGcn0P7VPJo2WNDQ7MZxR0o_MZCgU7icrcbnNTeIFyj3swN6vxpVgSfmVjvIZrchivMI9zdLLd8xGcvEsX",
+        "TfQl7dtRa9PTVlY_QasuU_yqehAVMISXJQMRi8DAUN6ACIgCFCg-G9b-8sBO6dElF0B6RYbN7MJlb3lr7XT0FmiVIS0CZCwPm",
+        "-rC5rIp__0iaviQaG1UZXk2coA",
+    );
+
+    #[test]
+    fn a_stored_id_is_shaped_like_a_token() {
+        // The premise of the fallthrough: shape alone cannot separate the two, so a failed
+        // decode must not be treated as "no such file".
+        assert!(stateless_link::is_stateless_token(STORED_ID));
+    }
+
+    #[test]
+    fn a_stored_id_does_not_decode() {
+        // With no secret configured — production has none — a stored id must not decode,
+        // which is exactly the case that used to answer 404 instead of querying.
+        assert!(stateless_link::decode(STORED_ID, "").is_none());
+    }
+
+    #[test]
+    fn a_stored_id_survives_the_token_split() {
+        // `split_token` must hand the whole id through: it carries no dot, so the token is
+        // the id and the extension is empty. A truncated token would miss the row.
+        let (token, extension) = stateless_link::split_token(STORED_ID);
+        assert_eq!(token, STORED_ID);
+        assert_eq!(extension, "");
+    }
 }

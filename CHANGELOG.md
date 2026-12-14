@@ -47,9 +47,18 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
-* **s3:** a signed `GET /` is handed to the S3 handler instead of the dashboard. ListBuckets
-  and the SPA entry point share that path, and the SPA route won, so `list_buckets` parsed
-  HTML and reported a 500 while every other operation worked.
+* **web:** the dashboard's assets are served instead of being swallowed by the S3 catch-all.
+  The framework serves `public/` as the router's fallback, which runs only for a request no
+  route matched — and `any("/{*path}")` matches every path, so `GET /build/assets/app-…` was
+  parsed as bucket `build` and answered with S3 XML `AccessDenied`. Every script and
+  stylesheet was refused, so the page rendered blank while `/health` stayed green.
+  `/build/{*path}` is registered before the catch-all and re-validates the path it reads.
+* **deploy:** `resources/views` ships with the release. Without it every page answered 500
+  with "the view `app` doesn't exist" while `/health` reported healthy, because a health
+  check never renders a view.
+* **s3:** a signed `GET /` is handed to the S3 handler instead of the dashboard page.
+  ListBuckets and the site root share that path, and the page route won, so `list_buckets`
+  parsed HTML and reported a 500 while every other operation worked.
 * **s3:** the S3 surface runs in its own middleware-free route group. `PreventRequestForgery`
   in the `web` group rejected every non-GET request without a CSRF token, so all writes were
   answered with the framework's 403 page while reads worked.
