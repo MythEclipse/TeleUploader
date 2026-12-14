@@ -15,6 +15,12 @@ use laravel::routing::Router;
 use crate::http::handlers;
 
 pub fn routes(route: &mut Router) {
+    // The bare health endpoint, at `/health`, with no `/api` prefix. The deploy probes this
+    // path and a monitor polls it; registering it in the `api` group would serve it at
+    // `/api/health` only, and the probe would read the SPA fallback or the S3 catch-all
+    // instead of a health report.
+    route.get("/health", handlers::health::health);
+
     // The dashboard SPA. Its history fallback must come before the catch-all, or a deep
     // link would be parsed as an S3 bucket.
     route.get("/", handlers::spa::index);

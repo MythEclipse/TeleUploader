@@ -605,11 +605,27 @@ for _ in $(seq 1 30); do
 done
 [ "$active" = "1" ] || boom "$UNIT never became active"
 
-# The port is injected at run time by bws-exec, so read it off the running PID
-# instead of hardcoding it (it has already moved once: 4189 → 4000). `ss -p`
-# only shows processes the caller may inspect, hence as_root.
-pid="$(as_root systemctl show -p MainPID --value "$UNIT")"
-port="$(as_root ss -ltnpH 2>/dev/null | grep -F "pid=$pid," | head -1 | grep -oE ':[0-9]+' | head -1 | tr -d ':' || true)"
+# The port is injected at run time, so it is read off the running PID rather than
+# hardcoded — it has already moved once (4189 -> 4000, then 8000 while PORT was ignored).
+#
+# WAIT FOR THE SOCKET. `systemctl is-active` turns true as soon as the process starts, which
+# is before it has finished connecting to PostgreSQL and bound its listener. Probing once,
+# immediately after the restart, read an empty socket list and failed a deploy whose service
+# came up a second later. The loop below gives it up to 30 seconds and then reports what it
+# actually saw.
+port=""
+for _ in $(seq 1 30); do
+  pid="$(as_root systemctl show -p MainPID --value "$UNIT")"
+  if [ -n "$pid" ] && [ "$pid" != "0" ]; then
+    port="$(as_root ss -ltnpH 2>/dev/null | grep -F "pid=$pid," | head -1 | grep -oE ':[0-9]+' | head -1 | tr -d ':' || true)"
+    [ -n "$port" ] && break
+  fi
+  # A process that died is not going to bind; stop waiting and report it.
+  if ! as_root systemctl is-active --quiet "$UNIT"; then
+    break
+  fi
+  sleep 1
+done
 
 if [ -n "$port" ]; then
   url="http://127.0.0.1:${port}${HEALTH_PATH}"

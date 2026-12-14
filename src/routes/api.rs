@@ -13,8 +13,9 @@ use laravel::routing::Router;
 use crate::http::handlers;
 
 pub fn routes(route: &mut Router) {
-    // Health first: a monitor must never pay for authentication.
-    route.get("/health", handlers::health::health);
+    // NOTE: everything here is served under /api. The framework prefixes an `api` group,
+    // so `route.get("/health", …)` is `/api/health`, NOT `/health`. The bare `/health`
+    // that a monitor and the deploy probe use is registered in `web::routes`.
 
     // Google sign-in. Both halves are needed: the start mints the state/nonce/PKCE row and
     // the callback consumes it, so registering one without the other would leave a flow that

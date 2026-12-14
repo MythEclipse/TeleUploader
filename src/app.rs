@@ -20,13 +20,17 @@ pub fn configure() -> ApplicationBuilder {
                 .clone()
                 .expect("TeleUploaderSection must load TeleUploaderConfig");
 
-            let pool = std::sync::Arc::new(BotPool::new(
+            let pool = BotPool::new(
                 config.bot_tokens.clone(),
                 config.telegram_bot_concurrency,
                 config.storage_chat_id,
-            ));
+            );
 
             services.instance(config);
+            // The container holds the CONCRETE BotPool, because that is what a handler's
+            // `Inject<BotPool>` resolves — a container holding only an `Arc<BotPool>` answers
+            // "there's no BotPool service" for every request. The pool is shared internally
+            // by Arc where the S3 path needs to clone it into a stream.
             services.instance(pool);
         })
         .with_routing(|routing, _| {
