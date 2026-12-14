@@ -1,14 +1,11 @@
 name: Build & Deploy
 
-# The `push: branches: [main]` trigger is RESTORED (P5c). It was disabled for the whole
-# kana migration (P0-P5b) so each phase merge could not deploy straight to production;
-# the migration is merged into integration/p3b, so the freeze has served its purpose.
+# Deploys on every push to main. The build is a Rust release binary plus the
+# dashboard's static bundle; there is no Node runtime on the host and no bundle step.
 #
-# The BLOCK form is load-bearing, not stylistic: the freeze guard was
-# `/^\s{2}push:\s*$/m`, which only matches `push:` alone on a line at 2-space indent. An
-# inline `push: branches: [main]` on one line would have evaded it and left the freeze
-# asserted while the freeze was lifted. deploy-config.test.ts now asserts the push
-# trigger is PRESENT, so a re-freeze or a silent removal is caught from both sides.
+# The BLOCK form of the trigger is load-bearing, not stylistic: an inline
+# `push: branches: [main]` on one line is a different YAML shape and a guard written
+# against the block form would not match it.
 on:
   push:
     branches: [main]
@@ -26,8 +23,28 @@ env:
   VPS_USER: ${{ secrets.VPS_USER }}
 
 jobs:
-  lint:
+  # Everything that must be true before a release can ship. This job gates
+  # `build-and-deploy` via `needs:`, so a red check cannot reach production.
+  gate:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: filedrop
+          POSTGRES_PASSWORD: filedrop
+          POSTGRES_DB: filedrop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U filedrop -d filedrop_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://filedrop:filedrop@localhost:5432/filedrop_test
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -35,27 +52,50 @@ jobs:
           fetch-depth: 0
           submodules: false
 
-      - uses: pnpm/action-setup@v6
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+
+      # `cargo fmt --check` rather than `cargo fmt`: a check reports a diff and exits
+      # non-zero, while the plain form would rewrite the tree and let CI pass on code it
+      # had just changed.
+      - name: Formatting
+        run: cargo fmt --check
+
+      # `-D warnings` turns every lint into an error. Without it clippy exits 0 while
+      # printing warnings, which is indistinguishable from a clean run in a log.
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The suite needs a database for the tenant and credential lookups. The service
+      # above provides one, and the migrations are applied by the test harness itself, so
+      # there is no separate migrate step here.
+      - name: Tests
+        run: cargo test --all-targets
+
+      # The dashboard is its own npm package. `npm ci` needs a lockfile, and a package
+      # without one would silently resolve ranges.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Install deps
-        run: pnpm install --frozen-lockfile
+      - name: Install the dashboard's dependencies
+        run: npm --prefix web ci
 
-      - name: Lint (biome)
-        run: pnpm run lint
+      - name: Dashboard typecheck
+        run: npm --prefix web run typecheck
 
-      # Added in P0: this job already gates `build-and-deploy` via `needs: lint`, so
-      # running the unit suite here makes it a hard precondition of every deploy at
-      # zero extra cost. Before this, a red test suite could still reach production.
-      - name: Unit tests (vitest)
-        run: pnpm run test:unit
+      - name: Dashboard lint
+        run: npm --prefix web run lint
 
   build-and-deploy:
-    needs: lint
+    needs: gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -64,32 +104,32 @@ jobs:
           fetch-depth: 0
           submodules: false
 
-      - uses: pnpm/action-setup@v6
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+
+      # A static-ish binary is not required: the host is the same glibc family as the
+      # runner. `--locked` refuses to update Cargo.lock, so the deployed binary is built
+      # from exactly the dependency versions that were committed and tested.
+      - name: Build the release binary
+        run: cargo build --release --locked
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Install deps
-        run: pnpm install --frozen-lockfile
+      - name: Install the dashboard's dependencies
+        run: npm --prefix web ci
 
-      - name: Build dist
-        run: pnpm run build
-
-      # The SPA is built HERE, not in deploy.sh. deploy.yml invokes
-      # `./deploy.sh --no-build` (below), so deploy.sh's `if $DO_BUILD` block never
-      # executes in CI — a SPA build added there would be dead code on the only path
-      # that reaches production.
-      #
-      # It must sit BETWEEN `Build dist` and the deploy step: deploy.sh --no-build
-      # asserts apps/web/dist/index.html exists and refuses to ship a stale SPA whose
-      # sources are newer than the bundle, so building it later would fail the deploy.
-      #
-      # pnpm, not the Bun toolchain the repo's CLAUDE.md mandates: deploy-config.test.ts
-      # asserts this file contains neither a Bun setup action nor a Bun install.
-      - name: Build SPA
-        run: pnpm --filter @teleuploader/web run build
+      # The SPA is built HERE, not in deploy.sh: the deploy step invokes
+      # `./deploy.sh --no-build`, so a build inside deploy.sh would be dead code on the
+      # only path that reaches production.
+      - name: Build the dashboard
+        run: npm --prefix web run build
 
       - name: Setup SSH key
         env:
@@ -102,29 +142,23 @@ jobs:
           ssh-keygen -y -f ~/.ssh/deploy_key >/dev/null 2>&1 || { echo "SSH key invalid"; exit 1; }
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-      # Plain systemd deploy: Nix is gone from the box (`ls /nix` → No such file
-      # or directory), which is why the old store copy died with
-      # `error: cannot connect` on every run — there is no
-      # /nix/var/nix/profiles/default/bin/nix-store left to talk to. deploy.sh
-      # ships dist/index.js, apps/api/drizzle/ and apps/web/dist/ (as $STAGE/web)
-      # into /opt/teleuploader/dist,
-      # applies pending migrations with `node dist/migrate.js`, runs
-      # `systemctl restart teleuploader`, waits for `active`, and probes /health on
-      # the port the running PID listens on.
+      # Plain systemd deploy. deploy.sh ships the binary and the dashboard bundle into
+      # /opt/teleuploader/dist, applies pending migrations, restarts the unit, waits for
+      # `active`, and probes /health on the port the running PID listens on.
       #
       # ROLLBACK SEMANTICS — two windows, and a failure between them is deliberately
       # fatal rather than automatic:
       #   before migrations — the whole bundle reverts to the previous release. Safe:
       #     the database was never touched, so the old binary still matches it.
-      #   after  migrations — HARD STOP, nothing is reverted. The migrations are NOT
+      #   after  migrations — HARD STOP, nothing is reverted. The migrations are not
       #     reversible: 0002 makes buckets.organization_id NOT NULL with no default and
-      #     drops the global buckets_name_key, so the previous release's binary cannot
-      #     read the new schema. Rolling back would trade a loud failure for a service
-      #     that cannot serve a request. A human decides instead.
+      #     drops the global buckets_name_key, so the previous binary cannot read the new
+      #     schema. Rolling back would trade a loud failure for a service that cannot
+      #     serve a request. A human decides instead.
       #
       # The migration runs inside deploy.sh, not as a separate CI step: it needs the
-      # app's env, which only exists on the VPS via bws-exec, and it must be ordered
-      # against the install and the restart. Running it from CI would split that
-      # transaction in two.
-      - name: Deploy teleuploader to VPS (systemd)
+      # application's environment, which only exists on the VPS via bws-exec, and it must
+      # be ordered against the install and the restart. Running it from CI would split
+      # that transaction in two.
+      - name: Deploy teleuploader to the VPS (systemd)
         run: VPS_SSH_KEY="$HOME/.ssh/deploy_key" ./deploy.sh --no-build

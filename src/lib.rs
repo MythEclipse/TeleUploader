@@ -9,6 +9,7 @@
 pub mod app;
 pub mod config;
 pub mod http;
+pub mod migrate;
 pub mod models;
 pub mod routes;
 pub mod services;

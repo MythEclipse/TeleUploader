@@ -109,6 +109,11 @@ function versionedManifests() {
 		.split("\n")
 		.filter((file) => file === "package.json" || file.endsWith("/package.json"))
 		.filter((file) => typeof readManifest(file).version === "string");
+
+	// Cargo.toml is a manifest too, and it is the one that matters most: `env!(
+	// CARGO_PKG_VERSION)` is what /health reports, so a bump that skipped it would ship
+	// a binary claiming the previous release while every package.json said otherwise.
+	if (git(["ls-files", "Cargo.toml"])) manifests.push("Cargo.toml");
 	return manifests.sort((a, b) =>
 		a === "package.json" ? -1 : b === "package.json" ? 1 : a.localeCompare(b)
 	);
@@ -178,6 +183,57 @@ function planVersionWrite(file, version) {
 	}
 
 	return { file, changed: true, updated };
+}
+
+/**
+ * Plan a version write for Cargo.toml.
+ *
+ * Same invariants as the JSON path — one line changed, value provably landed — but the
+ * syntax is TOML, so the `[package]` section is the only place a bare `version = "…"` line
+ * can appear. A dependency's version lives inside `foo = { version = "…" }` or a
+ * `[dependencies.foo]` table, neither of which matches the anchored pattern below.
+ *
+ * @param file - Repo-relative manifest path (always "Cargo.toml").
+ * @param version - The version to write.
+ */
+function planCargoVersionWrite(file, version) {
+	const path = resolve(projectRoot, file);
+	const original = readFileSync(path, "utf8");
+
+	// The first `version = "…"` after `[package]` is the crate's own version.
+	const packageStart = original.indexOf("[package]");
+	if (packageStart === -1) throw new Error(`${file} has no [package] section`);
+
+	const before = original.slice(0, packageStart);
+	const section = original.slice(packageStart);
+	const match = section.match(/^(version\s*=\s*)"([^"]*)"/m);
+	if (!match) throw new Error(`${file} has no version field in [package]`);
+	if (match[2] === version) return { file, changed: false, updated: original };
+
+	const replaced = section.replace(/^(version\s*=\s*)"[^"]*"/m, `$1"${version}"`);
+	const updated = before + replaced;
+	if (updated === original) {
+		throw new Error(`${file} has a version field that could not be located textually`);
+	}
+
+	const beforeLines = original.split("\n");
+	const afterLines = updated.split("\n");
+	if (beforeLines.length !== afterLines.length) {
+		throw new Error(`${file}: the version edit changed the line count`);
+	}
+	const changed = beforeLines.filter((line, index) => line !== afterLines[index]);
+	if (changed.length !== 1) {
+		throw new Error(`${file}: the version edit touched ${changed.length} lines, expected 1`);
+	}
+
+	return { file, changed: true, updated };
+}
+
+/** Plan a write for whichever manifest kind a path names. */
+function planWrite(file, version) {
+	return file === "Cargo.toml"
+		? planCargoVersionWrite(file, version)
+		: planVersionWrite(file, version);
 }
 
 /**
@@ -270,7 +326,7 @@ function main() {
 	// app still on the old one, which is precisely the drift this script exists to
 	// prevent. `writeVersion` is split so the validation pass can run over every
 	// manifest first and nothing is written unless all of them pass.
-	const planned = manifests.map((file) => planVersionWrite(file, target));
+	const planned = manifests.map((file) => planWrite(file, target));
 	const written = planned.filter((entry) => entry.changed).map((entry) => entry.file);
 	for (const entry of planned) {
 		if (entry.changed) writeFileSync(resolve(projectRoot, entry.file), entry.updated);

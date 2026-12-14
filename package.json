@@ -1,31 +1,24 @@
 {
-  "name": "teleuploader-workspace",
+  "name": "teleuploader",
   "version": "1.23.0",
   "private": true,
-  "description": "Workspace root for TeleUploader (kana migration). The app package lives in apps/api.",
-  "type": "module",
-  "packageManager": "pnpm@12.21.0",
+  "description": "TeleUploader — an S3-compatible object store backed by Telegram. The backend is a Rust crate at the repository root; apps/web is the dashboard SPA, an independent npm package.",
   "scripts": {
-    "dev": "moon run filedrop:dev",
-    "build": "moon run filedrop:build",
-    "test": "moon run filedrop:test",
-    "test:unit": "moon run filedrop:test",
-    "test:quarantine": "pnpm --filter filedrop run test:quarantine",
-    "lint": "moon run filedrop:lint",
-    "format": "pnpm --filter filedrop run format",
-    "db:migrate": "moon run filedrop:db-migrate",
-    "typecheck": "pnpm --filter filedrop run typecheck && pnpm --filter @teleuploader/web run typecheck",
-    "smoke": "bash scripts/smoke.sh",
+    "build": "cargo build --release",
+    "test": "cargo test",
+    "lint": "cargo clippy --all-targets -- -D warnings",
+    "format": "cargo fmt",
+    "typecheck": "cargo check --all-targets",
+    "web:install": "npm --prefix apps/web install",
+    "web:dev": "npm --prefix apps/web run dev",
+    "web:build": "npm --prefix apps/web run build",
+    "web:typecheck": "npm --prefix apps/web run typecheck",
+    "web:lint": "npm --prefix apps/web run lint",
+    "web:test": "npm --prefix apps/web run test",
     "bump": "node scripts/bump-version.mjs",
     "prepare": "if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then lefthook install --reset-hooks-path; fi"
   },
   "devDependencies": {
-    "@moonrepo/cli": "^2.6.9",
     "lefthook": "^2.3.2"
-  },
-  "pnpm": {
-    "overrides": {
-      "esbuild": "0.25.0"
-    }
   }
 }

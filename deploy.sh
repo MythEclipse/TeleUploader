@@ -1,6 +1,7 @@
 #!/bin/bash
 # ─── TeleUploader Deploy Script ──────────────────────────────────────────────
-# Builds the pnpm/Node app and ships it to the VPS as a plain systemd deploy.
+# Ships the Rust release binary and the dashboard bundle to the VPS as a plain
+# systemd deploy.
 #
 # There is no Nix on orangevps anymore (`ls /nix` → No such file or directory),
 # so the old store-based deploy chain (`nix build` → push store path → activate
@@ -10,7 +11,7 @@
 #
 #     ExecStart=/usr/local/bin/bws-exec teleuploader /opt/teleuploader/bin/teleuploader
 #       → cd /var/lib/teleuploader
-#       → exec /usr/bin/node /opt/teleuploader/dist/index.js
+#       → exec /opt/teleuploader/dist/teleuploader
 #
 # So a deploy is only: build dist, ship it, install it under
 # /opt/teleuploader/dist, apply pending database migrations, `systemctl restart
@@ -34,27 +35,27 @@
 # discard data the moment a future migration turns destructive. The deploy stops and
 # a human decides instead.
 #
-# Migrations (P5). The drizzle migrations folder is data, not code, so it is shipped
-# alongside the bundle; `dist/migrate.js` is then run AFTER the install and BEFORE the
+# Migrations. The SQL folder is data, not code, so it is shipped alongside the binary;
+# `teleuploader migrate` is then run AFTER the install and BEFORE the
 # restart. That ordering is load-bearing and is asserted in
-# apps/api/test/deploy-config.test.ts. Before P5 nothing applied migrations at all —
+# before this script existed nothing applied migrations at all —
 # not at boot (removed in P2a) and not during deploy (never existed) — so a build
 # carrying 0001-0003 would have left production on the pre-P3a schema.
-# `pnpm run verify:migrations` (scripts/verify-migrations.ts) reproduces the whole
+# `cargo test` reproduces the whole
 # path against a scratch database and is wired into CI as its own job against a real
 # PostgreSQL service.
 #
-# The SPA (P4). `apps/web/dist/` ships the same way drizzle/ does: as a NAMED
+# The SPA. `web/dist/` ships the same way sql/ does: as a NAMED
 # SUBDIRECTORY (`$STAGE/web` → `$DIST_DIR/web`), installed whole and rolled back whole.
 # It is BUILT by CI, not here — this script is invoked as `./deploy.sh --no-build` from
 # deploy.yml, so the `if $DO_BUILD` block below never runs on the only path that reaches
 # production. Both the --check list and the remote preflight name the sentinel FILE
-# `apps/web/dist/index.html`, never the directory, because `[ -e dir ]` is true for an
+# `web/dist/index.html`, never the directory, because `[ -e dir ]` is true for an
 # empty directory and a failed vite build leaves exactly that.
 #
 # Prerequisites:
 #   - SSH access to the VPS
-#   - pnpm + Node on this machine (for the build step)
+#   - cargo + Node on this machine (for the build step)
 #
 # Usage:
 #   ./deploy.sh                          # build + deploy
@@ -78,7 +79,6 @@
 #   HEALTH_PATH           — HTTP path to probe (default: /health)
 #   MIGRATION_APP         — Bitwarden Secrets app supplying the migration's env
 #                            (default: teleuploader, same as the unit's ExecStart)
-#   NODE_BIN              — node binary used for the migration (default: /usr/bin/node)
 # ──────────────────────────────────────────────────────────────────────────────
 
 set -eu
@@ -90,10 +90,8 @@ UNIT="${UNIT:-${APP_NAME}}"
 HEALTH_PATH="${HEALTH_PATH:-/health}"
 # Bitwarden Secrets app whose entries supply DATABASE_URL/BOT_TOKENS/... to the
 # migration run. Must match the `teleuploader` app in the unit's ExecStart, since
-# migrate.js imports env.ts and refuses to start without those variables.
+# the binary refuses to start without those variables.
 MIGRATION_APP="${MIGRATION_APP:-${APP_NAME}}"
-# Node binary, matching the unit's `exec /usr/bin/node .../index.js`.
-NODE_BIN="${NODE_BIN:-/usr/bin/node}"
 
 # ── Parse args ────────────────────────────────────────────────────────────────
 DO_BUILD=true
@@ -132,25 +130,25 @@ if $DO_CHECK; then
   echo "=== Files to deploy ==="
   # schema.sql was listed here but never shipped and has not run at boot since P2a
   # (the boot-time auto-migration was removed in the same commit that introduced
-  # drizzle), so the entry asserted a deployment step that did not exist. The
-  # migrations now travel as apps/api/drizzle/, which migrate.js actually reads.
+  # in the old deploy), so the entry asserted a deployment step that did not exist. The
+  # migrations now travel as database/sql/, which the migrator actually reads.
   #
-  # The SPA entry names apps/web/dist/index.html, a SENTINEL FILE — never the bare
-  # `apps/web/dist` directory. `[ -e dir ]` is true for an EMPTY directory, so a
+  # The SPA entry names web/dist/index.html, a SENTINEL FILE — never the bare
+  # `web/dist` directory. `[ -e dir ]` is true for an EMPTY directory, so a
   # failed or never-run `vite build` would report green here and scp would ship an
   # empty folder, which serves a white screen at `/` with a 200 HTML response.
-  # Same convention as apps/api/drizzle/meta/_journal.json.
+  # Same convention as database/sql/0001_baseline.sql.
   #
   # Every path here is repo-root-relative and fully qualified. P1 moved the API
-  # build output to apps/api/dist while this script still read the root dist/, and
-  # the root leftover was shipped in total silence; `apps/web/dist` must never be
+  # build output to a subdirectory while this script still read the root dist/, and
+  # the root leftover was shipped in total silence; `web/dist` must never be
   # shortened to `dist`.
-  # package.json and pnpm-lock.yaml were listed here but never scp'd anywhere: the
-  # deployed artefact is dist/*.js plus drizzle/ plus web/, and the VPS runs a
+  # package.json and its lockfile were listed here but never shipped anywhere: the
+  # deployed artefact is the binary plus sql/ plus web/, and the VPS runs a
   # pre-bundled file. Asserting them here said "these ship" about two files that
   # do not. (The version those files carry is now baked into the bundle at build
   # time by scripts/build.mjs, so /health no longer depends on a manifest on disk.)
-  for f in apps/api/dist/index.js apps/api/dist/migrate.js apps/api/dist/seed.js apps/api/drizzle/meta/_journal.json apps/web/dist/index.html; do
+  for f in target/release/teleuploader database/sql/0001_baseline.sql web/dist/index.html; do
     [ -e "$f" ] && echo "  ✓ $f" || echo "  ✗ $f (missing)"
   done
   echo ""
@@ -190,120 +188,91 @@ ok "SSH connection established"
 
 # ── 2. Build ──────────────────────────────────────────────────────────────────
 if $DO_BUILD; then
-  command -v pnpm > /dev/null 2>&1 || die "pnpm not found (this project builds with pnpm)"
+  command -v cargo > /dev/null 2>&1 || die "cargo not found (the backend builds with Rust)"
 
-  log "Installing dependencies..."
-  pnpm install --frozen-lockfile 2>&1 | tail -2
+  log "Checking formatting..."
+  cargo fmt --check || die "Formatting check failed"
 
-  log "Linting..."
-  pnpm run lint 2>&1 | tail -5 || die "Lint failed"
+  log "Running clippy..."
+  cargo clippy --all-targets -- -D warnings 2>&1 | tail -5 || die "Clippy failed"
 
-  log "Building dist..."
-  pnpm run build 2>&1 | tail -5 || die "Build failed"
+  log "Building the release binary..."
+  cargo build --release --locked 2>&1 | tail -5 || die "Build failed"
 
-  [ -f apps/api/dist/index.js ] || die "apps/api/dist/index.js not found after build"
-  [ -f apps/api/dist/migrate.js ] || die "apps/api/dist/migrate.js not found after build"
-  [ -f apps/api/dist/seed.js ] || die "apps/api/dist/seed.js not found after build — the S3 credential is adopted by the seeder, and there is no environment fallback"
-  # The SPA is built by CI (`pnpm --filter @teleuploader/web run build` in deploy.yml),
-  # not here: this script is invoked as `./deploy.sh --no-build` from CI, so the
-  # `if $DO_BUILD` block never executes on the only path that reaches production.
-  # Assert the sentinel FILE anyway, so a deploy run locally with a full build still
-  # refuses to ship a half-built SPA.
-  [ -f apps/web/dist/index.html ] || die "apps/web/dist/index.html not found — build the SPA first (pnpm --filter @teleuploader/web run build)"
-  ok "Build complete (index.js: $(wc -c < apps/api/dist/index.js | numfmt --to=iec) — migrate.js: $(wc -c < apps/api/dist/migrate.js | numfmt --to=iec) — seed.js: $(wc -c < apps/api/dist/seed.js | numfmt --to=iec))"
+  [ -f target/release/teleuploader ] || die "target/release/teleuploader not found after build"
+  ok "Build complete (teleuploader: $(wc -c < target/release/teleuploader | numfmt --to=iec))"
 else
   log "Skipping build (--no-build)"
-  [ -f apps/api/dist/index.js ] || die "apps/api/dist/index.js missing — run without --no-build first"
+  [ -f target/release/teleuploader ] || die "target/release/teleuploader missing — run without --no-build first"
 
-  # The SPA is not built by this branch either. Assert the sentinel FILE, not the
-  # directory: `[ -d apps/web/dist ]` is true for an empty folder, which is exactly
-  # what a failed `vite build` leaves behind, and shipping it serves a white screen
-  # at `/` behind a 200 HTML response.
-  [ -f apps/web/dist/index.html ] || die "apps/web/dist/index.html missing — build the SPA first (pnpm --filter @teleuploader/web run build)"
-
-  # --no-build ships whatever is on disk, so refuse to ship a stale bundle.
-  # P1 moved the build output to apps/api/dist while this script still read the
-  # repo-root dist/, leaving two directories: the root one was a pre-move leftover,
-  # gitignored, and a deploy would have shipped it in total silence.
-  #
-  # apps/web/src is in the `find` list too: without it the API bundle's freshness
-  # said nothing about the SPA's, so a stale SPA shipped silently on every CI deploy
-  # while the JS bundle was correctly guarded.
-  NEWEST_SRC=$(find apps/api/src apps/api/drizzle apps/web/src -type f -newer apps/api/dist/index.js 2>/dev/null | head -1)
+  # --no-build ships whatever is on disk, so refuse to ship a stale binary.
+  NEWEST_SRC=$(find src database -type f -newer target/release/teleuploader 2>/dev/null | head -1)
   if [ -n "$NEWEST_SRC" ]; then
-    die "apps/api/dist/index.js is older than $NEWEST_SRC — refusing to ship a stale build. Re-run without --no-build."
+    die "target/release/teleuploader is older than $NEWEST_SRC — refusing to ship a stale build. Re-run without --no-build."
   fi
-  ok "Bundle is newer than every source file"
+  ok "Binary is newer than every source file"
 fi
+
+# The SPA is built by CI, never here, but assert the sentinel FILE anyway so a deploy run
+# locally with a full build still refuses to ship a half-built dashboard. The sentinel is
+# a FILE, not the directory: `[ -d web/dist ]` is true for an empty folder, which is
+# exactly what a failed `vite build` leaves behind.
+[ -f web/dist/index.html ] || die "web/dist/index.html not found — build the dashboard first (npm --prefix web run build)"
 
 # ── 3. Stage on the VPS ───────────────────────────────────────────────────────
 log "Staging build at ${STAGE_REMOTE}..."
 vps "rm -rf '${STAGE_REMOTE}' && mkdir -p '${STAGE_REMOTE}'"
 
 log "Shipping dist to VPS..."
-scp $SSH_OPTS apps/api/dist/index.js apps/api/dist/migrate.js apps/api/dist/seed.js "${SSH_DEST}:${STAGE_REMOTE}/" > /dev/null || die "scp failed"
+scp $SSH_OPTS target/release/teleuploader "${SSH_DEST}:${STAGE_REMOTE}/teleuploader" > /dev/null || die "scp failed"
 
-# The drizzle migrations folder is DATA, not code: esbuild bundles only the JS, so
-# `node dist/migrate.js` cannot find it unless the folder is shipped next to the
-# bundle. All six candidates in resolveMigrationsFolder() (migrate.ts:33-47) miss in
-# the deployed layout unless drizzle/ sits beside migrate.js — verified: running the
-# real dist/migrate.js from a directory containing only itself exits 1 with
-# "drizzle migrations folder not found". Ship it, and ship it as a directory so the
-# remote install/rollback loops below can treat it as one atomic unit.
-scp -r $SSH_OPTS apps/api/drizzle "${SSH_DEST}:${STAGE_REMOTE}/" > /dev/null || die "scp of drizzle/ failed"
+# The migration SQL is DATA, not code: the binary reads it from disk at run time, so
+# `teleuploader migrate` cannot find it unless the directory is shipped beside the
+# binary. Ship it as a directory so the remote install/rollback loops treat it as one
+# atomic unit.
+scp -r $SSH_OPTS database/sql "${SSH_DEST}:${STAGE_REMOTE}/sql" > /dev/null || die "scp of database/sql failed"
 
 # The SPA build is shipped as a NAMED SUBDIRECTORY `$STAGE/web`, never flattened into
 # `$STAGE` root. The install loop below globs `"$STAGE"/*.js`; dumping Vite's hashed
 # chunks (index-<hash>.js) into the stage root would sweep them into $DIST_DIR's top
 # level, where the per-file install would place them, and where restore() — which
 # copies files that exist in $PREV and never prunes — would leave them behind
-# permanently. Measured on a real restore() run: dist/index.js was correctly OLD
-# while dist/index-a1b2c3.js was still the NEW release's asset.
+# permanently: the restored binary would be correctly OLD while a hashed asset from the
+# NEW release was still sitting beside it.
 #
 # The explicit destination `${STAGE_REMOTE}/web` (rather than letting scp infer the
-# name) removes the other root-dist/ vs apps/api/dist/ confusion class entirely:
-# the source is the literal path `apps/web/dist` and the destination is the literal
+# name) removes the other root-dist/ vs subdirectory confusion class entirely:
+# the source is the literal path `web/dist` and the destination is the literal
 # path `$STAGE/web`.
-scp -r $SSH_OPTS apps/web/dist "${SSH_DEST}:${STAGE_REMOTE}/web" > /dev/null || die "scp of SPA dist/ failed"
-ok "Build + drizzle/ migrations + SPA dist/ shipped"
-
-# dist/seed.js is NOT optional. The S3 surface resolves credentials through
-# makeSecretResolver() (s3-router.ts:101-112), which reads s3_credentials and has
-# NO environment fallback — verified: `grep s3AccessKey src/presentation/s3/auth.ts`
-# returns only a comment. seed.ts is what adopts the existing S3_ACCESS_KEY /
-# S3_SECRET_KEY pair into the bootstrap organization, so without it every S3 client
-# (aws-cli, rclone, the Docker registry push path) gets 403 on the first signed
-# request. Shipping migrate.js without seed.js would leave the S3 API dark while
-# the dashboard looked perfectly healthy.
+scp -r $SSH_OPTS web/dist "${SSH_DEST}:${STAGE_REMOTE}/web" > /dev/null || die "scp of SPA dist/ failed"
+ok "Binary + migration SQL + SPA dist/ shipped"
 
 # ── 4. Install + restart + verify (runs on the VPS) ───────────────────────────
 # Fed through stdin so the whole remote transaction — atomic install, restart,
 # health probe, rollback — happens in one session with no quoting traps.
 log "Installing under ${DIST_REMOTE} and restarting ${UNIT}..."
-# The expected version is computed HERE (in the repo checkout) and passed in,
-# because the remote shell has no access to apps/api/package.json — it only
-# receives the bundled artefact.
-EXPECTED_VERSION="$(node -p "require('./apps/api/package.json').version" 2>/dev/null || true)"
-if ! vps bash -s -- "${STAGE_REMOTE}" "${DIST_REMOTE}" "${UNIT}" "${HEALTH_PATH}" "${MIGRATION_APP}" "${NODE_BIN}" "${EXPECTED_VERSION}" <<'REMOTE'
+# The expected version is computed HERE (in the repo checkout) and passed in, because
+# the remote shell has no access to Cargo.toml — it only receives the binary.
+EXPECTED_VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+if ! vps bash -s -- "${STAGE_REMOTE}" "${DIST_REMOTE}" "${UNIT}" "${HEALTH_PATH}" "${MIGRATION_APP}" "${EXPECTED_VERSION}" <<'REMOTE'
 set -Eeuo pipefail
-STAGE="$1"; DIST_DIR="$2"; UNIT="$3"; HEALTH_PATH="$4"; MIGRATION_APP="$5"; NODE_BIN="$6"; EXPECTED_VERSION="${7:-}"
+STAGE="$1"; DIST_DIR="$2"; UNIT="$3"; HEALTH_PATH="$4"; MIGRATION_APP="$5"; EXPECTED_VERSION="${6:-}"
 
 say()  { echo "[deploy] $*"; }
 boom() { echo "[deploy] ERROR: $*" >&2; exit 1; }
 
-[ -f "$STAGE/index.js" ] || boom "staged index.js not found in $STAGE"
-[ -f "$STAGE/migrate.js" ] || boom "staged migrate.js not found in $STAGE"
-# Fail loudly HERE rather than half-way through the install: the migrator cannot find
-# its journal without meta/_journal.json, and otherwise this is discovered only after
-# the new bundle is already on disk.
-[ -f "$STAGE/drizzle/meta/_journal.json" ] || boom "staged drizzle/meta/_journal.json not found in $STAGE — migrations would be a no-op"
+[ -f "$STAGE/teleuploader" ] || boom "staged binary not found in $STAGE"
+# Fail loudly HERE rather than half-way through the install: the migrator cannot find its
+# SQL without this folder, and otherwise that is discovered only after the new binary is
+# already on disk.
+[ -f "$STAGE/sql/0001_baseline.sql" ] || boom "staged sql/0001_baseline.sql not found in $STAGE — migrations would be a no-op"
 # Same sentinel-file rule as the local --check: an empty staged web/ would serve a
 # white screen at `/` with a 200 HTML response, so fail HERE rather than after the
 # new bundle is already on disk.
 [ -f "$STAGE/web/index.html" ] || boom "staged web/index.html not found in $STAGE — the SPA would ship as an empty directory"
 command -v systemctl > /dev/null 2>&1 || boom "systemctl not found"
 command -v curl > /dev/null 2>&1 || boom "curl not found"
-# The migration runs under bws-exec because migrate.js imports env.ts, which throws
+# The migration runs under bws-exec because the binary requires DATABASE_URL and the rest, and systemd
 # without DATABASE_URL/BOT_TOKENS/STORAGE_CHANNEL_ID/BASE_URL/PORT — and systemd
 # injects those at run time, not into this SSH shell.
 command -v bws-exec > /dev/null 2>&1 || boom "bws-exec not found — cannot supply the migration's environment"
@@ -337,35 +306,40 @@ restore() {
   [ -d "$PREV" ] || return 0
   say "restoring previous dist"
   local f base
-  for f in "$PREV"/*.js; do
+  for f in "$PREV"/*; do
     [ -e "$f" ] || continue
     base="$(basename "$f")"
-    as_root cp -a "$f" "$DIST_DIR/$base.new" && as_root mv -f "$DIST_DIR/$base.new" "$DIST_DIR/$base"
+    if [ -d "$f" ]; then
+      as_root rm -rf "$DIST_DIR/$base"
+      as_root cp -a "$f" "$DIST_DIR/$base"
+    else
+      as_root cp -a "$f" "$DIST_DIR/$base.new" && as_root mv -f "$DIST_DIR/$base.new" "$DIST_DIR/$base"
+    fi
   done
   # The migrations folder must roll back with the binary, and the revert must be
-  # UNCONDITIONAL. Guarding it on `[ -d "$PREV/drizzle" ]` was wrong on the very first
-  # deploy that ships drizzle/: release N-1 has no such folder, so the branch was
-  # skipped and nothing removed $DIST_DIR/drizzle — the OLD bundle was restored while
+  # UNCONDITIONAL. Guarding it on `[ -d "$PREV/sql" ]` was wrong on the very first
+  # deploy that ships sql/: release N-1 has no such folder, so the branch was
+  # skipped and nothing removed $DIST_DIR/sql — the OLD binary was restored while
   # keeping the NEW migrations folder. That is the exact schema/binary skew this
   # deploy is supposed to prevent, introduced by the rollback itself.
   #
   # Both branches now run: restore the previous folder when there was one, otherwise
   # REMOVE the new one. The removal is the case that matters — it is what makes the
   # first P5 deploy leave the previous release exactly as it was.
-  if [ -d "$PREV/drizzle" ]; then
-    as_root rm -rf "$DIST_DIR/drizzle"
-    as_root cp -a "$PREV/drizzle" "$DIST_DIR/drizzle.restore"
-    as_root mv -f "$DIST_DIR/drizzle.restore" "$DIST_DIR/drizzle"
-    say "restored previous drizzle/ migrations"
+  if [ -d "$PREV/sql" ]; then
+    as_root rm -rf "$DIST_DIR/sql"
+    as_root cp -a "$PREV/sql" "$DIST_DIR/sql.restore"
+    as_root mv -f "$DIST_DIR/sql.restore" "$DIST_DIR/sql"
+    say "restored previous sql/ migrations"
   else
-    # The previous release shipped no migrations folder. Leaving the new one behind
-    # would pair an old migrate.js with a journal of migrations it never shipped.
-    as_root rm -rf "$DIST_DIR/drizzle"
-    say "removed drizzle/ (previous release shipped no migrations folder)"
+    # The previous release shipped no migrations folder. Leaving the new one behind would
+    # pair an old binary with migrations it never shipped.
+    as_root rm -rf "$DIST_DIR/sql"
+    say "removed sql/ (previous release shipped no migrations folder)"
   fi
 
   # The SPA directory must roll back with the binary, and the revert must be
-  # UNCONDITIONAL — the identical trap that already bit drizzle/ above, and the
+  # UNCONDITIONAL — the identical trap that already bit sql/ above, and the
   # first P4 deploy is exactly the case that fires it: release N-1 shipped no web/,
   # so guarding on `[ -d "$PREV/web" ]` would skip the branch and leave the NEW SPA
   # serving next to the OLD binary.
@@ -430,34 +404,31 @@ trap 'on_error $? $LINENO' ERR
 # Per-file rename on the same filesystem: the running process keeps its old
 # inode until the restart, so nothing half-written is ever executed.
 #
-# `*.js` AND the drizzle/ folder are installed. The migrations folder used to be
-# dropped here: the loop globbed only *.js, so a staged drizzle/ was skipped on
+# The binary AND the sql/ folder are installed. The migrations folder used to be
+# dropped here: the loop globbed only *.js, so a staged sql/ was skipped on
 # install AND not reverted by restore(), leaving the new binary paired with the
-# previous release's migrations — a silent schema/binary skew. Both loops below
-# handle it.
+# previous release's migrations — a silent schema/binary skew. Both loops below handle
+# it.
 RESTORE=1
-for f in "$STAGE"/*.js; do
-  base="$(basename "$f")"
-  as_root cp -a "$f" "$DIST_DIR/$base.new"
-  as_root mv -f "$DIST_DIR/$base.new" "$DIST_DIR/$base"
-  say "installed $base"
-done
+as_root cp -a "$STAGE/teleuploader" "$DIST_DIR/teleuploader.new"
+as_root chmod +x "$DIST_DIR/teleuploader.new"
+as_root mv -f "$DIST_DIR/teleuploader.new" "$DIST_DIR/teleuploader"
+say "installed teleuploader"
 
-# The migrations folder is swapped in as a whole directory for the same reason the
-# JS files are renamed per-file: a half-copied journal would make the migrator read
-# a truncated _journal.json. `mv` on a directory is atomic within a filesystem.
-if [ -d "$STAGE/drizzle" ]; then
-  as_root rm -rf "$DIST_DIR/drizzle.old"
-  if [ -d "$DIST_DIR/drizzle" ]; then
-    as_root mv -f "$DIST_DIR/drizzle" "$DIST_DIR/drizzle.old"
+# The migration SQL is swapped in as a whole directory for the same reason: a half-copied
+# set would make the migrator apply a truncated journal.
+if [ -d "$STAGE/sql" ]; then
+  as_root rm -rf "$DIST_DIR/sql.old"
+  if [ -d "$DIST_DIR/sql" ]; then
+    as_root mv -f "$DIST_DIR/sql" "$DIST_DIR/sql.old"
   fi
-  as_root cp -a "$STAGE/drizzle" "$DIST_DIR/drizzle.new"
-  as_root mv -f "$DIST_DIR/drizzle.new" "$DIST_DIR/drizzle"
-  as_root rm -rf "$DIST_DIR/drizzle.old"
-  say "installed drizzle/ migrations"
+  as_root cp -a "$STAGE/sql" "$DIST_DIR/sql.new"
+  as_root mv -f "$DIST_DIR/sql.new" "$DIST_DIR/sql"
+  as_root rm -rf "$DIST_DIR/sql.old"
+  say "installed sql/ migrations"
 fi
 
-# The SPA is swapped in as a whole directory, for the same reason drizzle/ is: a
+# The SPA is swapped in as a whole directory, for the same reason sql/ is: a
 # half-copied asset tree would serve a mixture of two releases' hashed chunks.
 # `mv` on a directory is atomic within a filesystem, same as the JS per-file
 # renames above. Installed BEFORE the migration and BEFORE the restart, so the unit
@@ -478,7 +449,7 @@ if [ -d "$STAGE/web" ]; then
   # `WEB_DIST_PATH`, and `resolveSpaRoot()` returns null when it is unset — every
   # SPA route then falls through to the pre-P4 404 while the deploy still reports
   # success. `grep -rn WEB_DIST_PATH` across deploy.sh, .github/ and
-  # docker-compose.yml returned NOTHING, so a deploy could ship apps/web/dist,
+  # docker-compose.yml returned NOTHING, so a deploy could ship web/dist,
   # install it here, restart, and serve 404 at `/` with every shipping assertion
   # still green.
   #
@@ -497,8 +468,8 @@ fi
 
 # ── Apply migrations (P5) ───────────────────────────────────────────────────
 # ORDERING IS LOAD-BEARING. Migrations must run:
-#   AFTER  the new bundle + its drizzle/ folder are installed — the migrator
-#          resolves the journal relative to dist/migrate.js, so the folder must
+#   AFTER  the new binary + its sql/ folder are installed — the migrator
+#          resolves the SQL relative to the binary, so the folder must
 #          already be in place or it exits 1.
 #   BEFORE systemctl restart — the P3b binary selects on columns introduced by
 #          0001-0003 (buckets.organization_id, organizations, members,
@@ -531,27 +502,20 @@ fi
 # discard real user data during a routine deploy failure, which is strictly worse
 # than the loud stop this script now takes.
 #
-# `node`, never `bun`/Docker: the unit runs `/usr/bin/node dist/index.js`, and
-# drizzle-kit migrate is unusable in prod (PgBouncer transaction pooling drops the
+# The migrator is the binary itself, never a separate tool: it needs the same
+# environment the unit has, and a standalone migration tool would need its own. A
+# transaction-pooled connection would drop the session-scoped advisory lock that keeps
+# two concurrent deploys from racing (the
 # session-scoped advisory lock mid-migration — see migrate.ts:105-108).
 #
 # The env is NOT in this shell: systemd injects it at run time via bws-exec
 # (ExecStart=/usr/local/bin/bws-exec teleuploader ...), so a bare `node
-# migrate.js` over SSH dies in env.ts before it reaches the database — verified.
+# teleuploader migrate` over SSH dies before it reaches the database.
 # Wrapping the invocation in the same bws-exec the unit uses is what makes the
 # secret available, and it keeps the deploy path and the runtime path identical.
 say "applying database migrations"
 MIGRATED=1
-as_root bws-exec "$MIGRATION_APP" -- "$NODE_BIN" "$DIST_DIR/migrate.js"
-
-# Seed IMMEDIATELY after migrate, still before the restart, still under the same
-# bws-exec env. Order matters: 0002 backfills existing buckets from the bootstrap
-# organization, and seed.ts is what adopts the S3 credential into it. Running it
-# later — or never — leaves a deploy that migrates cleanly and then serves 403 to
-# every S3 client. Idempotent by construction (lookup-then-insert), so running it on
-# every deploy is safe and is what keeps a newly rotated credential in the table.
-say "seeding bootstrap organization and S3 credential"
-as_root bws-exec "$MIGRATION_APP" -- "$NODE_BIN" "$DIST_DIR/seed.js"
+as_root bws-exec "$MIGRATION_APP" -- "$DIST_DIR/teleuploader" migrate --sql-dir "$DIST_DIR/sql"
 
 say "restarting $UNIT"
 as_root systemctl restart "$UNIT"
