@@ -16,6 +16,7 @@ graphify-out/
 logs
 _.log
 report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+target/
 
 # dotenv environment variable files
 .env

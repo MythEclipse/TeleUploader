@@ -1,0 +1,64 @@
+[package]
+name = "teleuploader"
+version = "1.19.1"
+edition = "2024"
+rust-version = "1.99"
+description = "TeleUploader — S3-compatible file storage backed by Telegram"
+license = "MIT"
+
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[dependencies]
+laravel-rust = { version = "0.3", features = ["database-postgres", "reverb"] }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+hmac = "0.13"
+sha2 = "0.11"
+sha1 = "0.11"
+hex = "0.4"
+base64 = "0.23"
+md-5 = "0.11"
+subtle = "2"
+regex = "1"
+url = "2"
+percent-encoding = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+aes-gcm = "0.11"
+hkdf = "0.13"
+futures-util = { version = "0.3", features = ["std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
+bytes = "1"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+axum = { version = "0.8", features = ["multipart", "macros"] }
+moka = { version = "0.12", features = ["future"] }
+flate2 = "1"
+rand = "0.9"
+async-trait = "0.1"
+serde_urlencoded = "0.7"
+tokio-util = { version = "0.7", features = ["io"] }
+tempfile = "3"
+infer = "0.19"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
