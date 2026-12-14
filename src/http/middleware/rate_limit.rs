@@ -36,8 +36,6 @@ static STORE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(|| Mutex::
 /// request by inventing the header.
 fn client_ip(request: &Request, trust_proxy: bool) -> String {
     if !trust_proxy {
-        // Key on the peer address. Returning a constant here collapsed every client into one
-        // bucket, so a single busy visitor exhausted the limit for everybody.
         return request.ip().to_string();
     }
 
