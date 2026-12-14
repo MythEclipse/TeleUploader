@@ -150,7 +150,7 @@ if $DO_CHECK; then
   # pre-bundled file. Asserting them here said "these ship" about two files that
   # do not. (The version those files carry is now baked into the bundle at build
   # time by scripts/build.mjs, so /health no longer depends on a manifest on disk.)
-  for f in target/release/teleuploader database/sql/0001_baseline.sql public/build/manifest.json; do
+  for f in target/release/teleuploader database/sql/0001_baseline.sql public/build/manifest.json resources/views/app.html; do
     [ -e "$f" ] && echo "  ✓ $f" || echo "  ✗ $f (missing)"
   done
   echo ""
@@ -246,7 +246,16 @@ scp -r $SSH_OPTS database/sql "${SSH_DEST}:${STAGE_REMOTE}/sql" > /dev/null || d
 # name) removes the other root-vs-subdirectory confusion class entirely: the source is the
 # literal path `public` and the destination is the literal path `$STAGE/public`.
 scp -r $SSH_OPTS public "${SSH_DEST}:${STAGE_REMOTE}/public" > /dev/null || die "scp of public/ failed"
-ok "Binary + migration SQL + dashboard assets shipped"
+
+# The root view. `resources/views/app.html` is the template every Inertia page renders
+# through, and the framework resolves `resources/` against APP_BASE_PATH — so shipping the
+# built assets without it gives a running server that answers 500 on every page with
+# "the view `app` doesn't exist". Only the views directory is needed at runtime: the
+# JavaScript in resources/js is compiled into public/build by CI and is not read from disk.
+scp -r $SSH_OPTS resources/views "${SSH_DEST}:${STAGE_REMOTE}/resources-views" > /dev/null \
+  || die "scp of resources/views failed"
+
+ok "Binary + migration SQL + dashboard assets + root view shipped"
 
 # ── 4. Install + restart + verify (runs on the VPS) ───────────────────────────
 # Fed through stdin so the whole remote transaction — atomic install, restart,
@@ -270,6 +279,11 @@ boom() { echo "[deploy] ERROR: $*" >&2; exit 1; }
 # Same sentinel-file rule as the local --check: an empty staged public/ would serve a page
 # whose assets all 404, so fail HERE rather than after the new bundle is already on disk.
 [ -f "$STAGE/public/build/manifest.json" ] || boom "staged public/build/manifest.json not found in $STAGE — the dashboard would ship without its assets"
+
+# The root view is the other half of the dashboard. Without it every page answers 500
+# ("the view `app` doesn't exist") while /health still reports healthy, so assert it here
+# — before the restart — rather than discovering it from a probe that reports a bare 500.
+[ -f "$STAGE/resources-views/app.html" ] || boom "staged resources-views/app.html not found in $STAGE — every page would answer 500 with \"the view \`app\` doesn't exist\""
 command -v systemctl > /dev/null 2>&1 || boom "systemctl not found"
 command -v curl > /dev/null 2>&1 || boom "curl not found"
 # The migration runs under bws-exec because the binary requires DATABASE_URL and the rest, and systemd
@@ -362,6 +376,19 @@ restore() {
   else
     as_root rm -rf "$APP_ROOT/public"
     say "removed public/ (previous release shipped no dashboard)"
+  fi
+
+  # The root view rolls back with the binary for the same reason, and the same trap
+  # applies: release N-1 may have shipped no resources/, so guarding on its presence would
+  # leave the NEW view rendering the OLD binary's pages.
+  if [ -d "$PREV/resources-views" ]; then
+    as_root rm -rf "$APP_ROOT/resources/views"
+    as_root cp -a "$PREV/resources-views" "$APP_ROOT/resources/views.restore"
+    as_root mv -f "$APP_ROOT/resources/views.restore" "$APP_ROOT/resources/views"
+    say "restored previous resources/views"
+  else
+    as_root rm -rf "$APP_ROOT/resources/views"
+    say "removed resources/views (previous release shipped no root view)"
   fi
   # The launcher lives OUTSIDE $DIST_DIR ($APP_ROOT/bin/teleuploader), so the generic loop
   # above never sees it — that loop iterates $PREV, which is a copy of $DIST_DIR. Without
@@ -517,6 +544,28 @@ else
   # backend-only deployment.
   PUBLIC_INSTALLED=0
   say "no public/ in this release — backend-only"
+fi
+
+# The root view, installed the same way. `app.html` is the template every Inertia page
+# renders through, so a release without it answers 500 on every page while /health still
+# reports healthy — the failure that reached production once, because the assets shipped
+# and the view did not.
+#
+# It goes to `$APP_ROOT/resources/views`, which is exactly where the framework looks:
+# `resources/` is resolved against APP_BASE_PATH, and the view is named `app`, so the file
+# must be `resources/views/app.html`.
+if [ -d "$STAGE/resources-views" ]; then
+  as_root mkdir -p "$APP_ROOT/resources"
+  as_root rm -rf "$APP_ROOT/resources/views.old"
+  if [ -d "$APP_ROOT/resources/views" ]; then
+    as_root mv -f "$APP_ROOT/resources/views" "$APP_ROOT/resources/views.old"
+  fi
+  as_root cp -a "$STAGE/resources-views" "$APP_ROOT/resources/views.new"
+  as_root mv -f "$APP_ROOT/resources/views.new" "$APP_ROOT/resources/views"
+  as_root rm -rf "$APP_ROOT/resources/views.old"
+  say "installed resources/views root view"
+else
+  say "no resources/views in this release"
 fi
 
 # ── Apply migrations (P5) ───────────────────────────────────────────────────
