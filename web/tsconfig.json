@@ -21,7 +21,6 @@
 
     "paths": {
       "@/*": ["./src/*"],
-      "@api/*": ["../api/src/*"]
     }
   },
   "include": ["src", "vite.config.ts"],
