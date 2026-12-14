@@ -124,11 +124,27 @@ pub fn create() -> Application {
     configure().create()
 }
 
-/// Sweeps expired rate-limit entries and dead sessions.
+/// Sweeps expired rate-limit entries, sessions, and abandoned OAuth states.
 ///
-/// Both are bounded stores that would otherwise grow with traffic, and neither is worth a
-/// request's latency.
+/// None of these are worth a request's latency, and leaving them behind is a slow leak: every
+/// logout leaves an expired `sessions` row, every abandoned sign-in leaves an `oauth_states`
+/// row, and better-auth leaves `auth_session` rows behind the same way. Each delete is an
+/// indexed comparison on `expires_at`, and a failure is ignored — a missed sweep is harmless
+/// and the next tick retries it.
 async fn tick_housekeeping(_config: Inject<TeleUploaderConfig>) -> laravel::Result<()> {
     crate::http::middleware::rate_limit::sweep();
+
+    let _ = laravel::db::query!("DELETE FROM sessions WHERE expires_at < (now() AT TIME ZONE 'UTC')")
+        .statement()
+        .await;
+
+    let _ = laravel::db::query!("DELETE FROM oauth_states WHERE expires_at < (now() AT TIME ZONE 'UTC')")
+        .statement()
+        .await;
+
+    let _ = laravel::db::query!("DELETE FROM auth_session WHERE expires_at < (now() AT TIME ZONE 'UTC')")
+        .statement()
+        .await;
+
     Ok(())
 }
