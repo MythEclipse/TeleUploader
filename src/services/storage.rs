@@ -106,6 +106,14 @@ pub struct StoreOptions<'a> {
     pub compression_min_size_bytes: u64,
 }
 
+/// Fill one chunk across short reads. Freezing transfers the allocation to the uploader.
+async fn read_chunk(reader: &mut (impl tokio::io::AsyncRead + Unpin), size: u64) -> std::io::Result<bytes::Bytes> {
+    let mut limited = reader.take(size);
+    let mut buffer = bytes::BytesMut::with_capacity(size as usize);
+    while limited.limit() > 0 && limited.read_buf(&mut buffer).await? != 0 {}
+    Ok(buffer.freeze())
+}
+
 /// Splits a file into chunks, uploads each, and returns the parts in order.
 ///
 /// The whole-file hash is computed over the plaintext as it is read, so it is the hash of
@@ -125,44 +133,28 @@ pub async fn store_file(pool: &BotPool, options: StoreOptions<'_>) -> Result<Sto
     let mut parts: Vec<StoredPart> = Vec::new();
     let mut total_size_bytes: i64 = 0;
     let mut part_number: i32 = 0;
-    let mut buffer = vec![0u8; chunk_size as usize];
-
     loop {
-        // `read` may return a short read; fill the buffer before treating it as a chunk,
-        // or a slow disk would produce many tiny chunks instead of the configured size.
-        let mut filled = 0usize;
-        while filled < buffer.len() {
-            let read = file
-                .read(&mut buffer[filled..])
-                .await
-                .map_err(|source| StorageError::Io {
-                    path: options.path.display().to_string(),
-                    source,
-                })?;
-            if read == 0 {
-                break;
-            }
-            filled += read;
-        }
-
+        let chunk = read_chunk(&mut file, chunk_size)
+            .await
+            .map_err(|source| StorageError::Io {
+                path: options.path.display().to_string(),
+                source,
+            })?;
+        let filled = chunk.len();
         if filled == 0 {
             break;
         }
 
-        let chunk = &buffer[..filled];
-        hasher.update(chunk);
+        hasher.update(&chunk);
         total_size_bytes += filled as i64;
         part_number += 1;
 
+        let etag = hex::encode(Sha256::digest(&chunk));
         let compressed = maybe_compress_chunk(chunk, options.compress, options.compression_min_size_bytes);
-        let etag = hex::encode(Sha256::digest(chunk));
+        let stored_size_bytes = compressed.bytes.len() as i64;
 
         let forwarded = pool
-            .forward_to_storage(
-                FileChunk::Bytes(compressed.bytes.clone()),
-                options.file_name,
-                options.file_type,
-            )
+            .forward_to_storage(FileChunk::Bytes(compressed.bytes), options.file_name, options.file_type)
             .await
             .map_err(|e| StorageError::Telegram(e.to_string()))?;
 
@@ -172,17 +164,24 @@ pub async fn store_file(pool: &BotPool, options: StoreOptions<'_>) -> Result<Sto
             telegram_file_unique_id: forwarded.telegram_file_unique_id,
             storage_message_id: forwarded.storage_message_id,
             size_bytes: filled as i64,
-            stored_size_bytes: compressed.bytes.len() as i64,
+            stored_size_bytes,
             compression_algorithm: compressed.algorithm.as_db_value(),
             etag,
         });
+        if filled < chunk_size as usize {
+            break;
+        }
     }
 
     // An empty file is still one object. Storing a zero-byte document keeps every object
     // uniform: a read never has to special-case "no parts".
     if parts.is_empty() {
         let forwarded = pool
-            .forward_to_storage(FileChunk::Bytes(Vec::new()), options.file_name, options.file_type)
+            .forward_to_storage(
+                FileChunk::Bytes(bytes::Bytes::new()),
+                options.file_name,
+                options.file_type,
+            )
             .await
             .map_err(|e| StorageError::Telegram(e.to_string()))?;
 
@@ -218,7 +217,7 @@ pub async fn read_part(pool: &BotPool, part: &ObjectPartSource) -> Result<Vec<u8
         .map_err(|e| StorageError::Telegram(e.to_string()))?;
 
     let algorithm = Compression::from_db_value(part.compression_algorithm.as_deref());
-    decompress_chunk(&stored, algorithm).map_err(|source| StorageError::Decompress {
+    decompress_chunk(stored, algorithm).map_err(|source| StorageError::Decompress {
         part_number: part.part_number,
         source,
     })
@@ -287,6 +286,9 @@ async fn read_part_slice(
 
     let bytes = read_part(pool, part).await?;
     let slice_end = (end + 1).min(bytes.len());
+    if start == 0 && slice_end == bytes.len() {
+        return Ok(bytes);
+    }
     if start >= slice_end {
         return Ok(Vec::new());
     }
@@ -371,6 +373,15 @@ pub fn expected_part_count(size_bytes: u64, chunk_size_bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn short_reads_fill_chunks_without_crossing_boundaries() {
+        let mut source = (&b"ab"[..]).chain(&b"cdefghi"[..]);
+        assert_eq!(read_chunk(&mut source, 4).await.unwrap(), "abcd");
+        assert_eq!(read_chunk(&mut source, 4).await.unwrap(), "efgh");
+        assert_eq!(read_chunk(&mut source, 4).await.unwrap(), "i");
+        assert!(read_chunk(&mut source, 4).await.unwrap().is_empty());
+    }
 
     #[test]
     fn part_count_matches_the_chunker() {

@@ -374,7 +374,7 @@ async fn delete_bucket(context: &S3Context, bucket: &str) -> Result<Response, S3
 fn max_keys(query: &[(String, String)]) -> i64 {
     param(query, "max-keys")
         .and_then(|v| v.parse::<i64>().ok())
-        .filter(|v| *v > 0)
+        .filter(|v| *v >= 0)
         .map(|v| v.min(1000))
         .unwrap_or(1000)
 }
@@ -697,9 +697,9 @@ async fn put_object(
         return copy_object(context, found.id, key, source).await;
     }
 
-    let body = bytes::Bytes::from(crate::http::body::read_body(request).await.map_err(|e| {
+    let body = crate::http::body::read_body_bytes(request).await.map_err(|e| {
         S3Error::invalid_argument(format!("cannot read the request body: {e}"), format!("/{bucket}/{key}"))
-    })?);
+    })?;
 
     // A clone shares the buffer rather than copying it, so this keeps the fallback cheap:
     // the body moves into `write_object`, and the hash is only computed if that row somehow
@@ -833,11 +833,11 @@ async fn upload_part(
 
     let upload = find_open_upload(found.id, key, upload_id).await?;
 
-    let body = crate::http::body::read_body(request).await.map_err(|e| {
+    let body = crate::http::body::read_body_bytes(request).await.map_err(|e| {
         S3Error::invalid_argument(format!("cannot read the part body: {e}"), format!("/{bucket}/{key}"))
     })?;
 
-    let etag = crate::services::object::store_part(&context.pool, &upload.upload_id, part_number, &body)
+    let etag = crate::services::object::store_part(&context.pool, &upload.upload_id, part_number, body)
         .await
         .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}/{key}")))?;
 
@@ -910,7 +910,12 @@ async fn abort_multipart_upload(
 
     crate::services::object::abort_multipart(&context.pool, found.id, key, upload_id)
         .await
-        .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}/{key}")))?;
+        .map_err(|error| match error {
+            crate::services::object::ObjectError::InvalidPart(_) => {
+                S3Error::no_such_upload(upload_id, format!("/{bucket}/{key}"))
+            }
+            other => S3Error::internal(other.to_string(), format!("/{bucket}/{key}")),
+        })?;
 
     Ok(context.empty(StatusCode::NO_CONTENT))
 }
@@ -1062,7 +1067,7 @@ mod tests {
         assert_eq!(max_keys(&[]), 1000);
         assert_eq!(max_keys(&[("max-keys".to_owned(), "10".to_owned())]), 10);
         assert_eq!(max_keys(&[("max-keys".to_owned(), "99999".to_owned())]), 1000);
-        assert_eq!(max_keys(&[("max-keys".to_owned(), "0".to_owned())]), 1000);
+        assert_eq!(max_keys(&[("max-keys".to_owned(), "0".to_owned())]), 0);
         assert_eq!(max_keys(&[("max-keys".to_owned(), "junk".to_owned())]), 1000);
     }
 

@@ -35,29 +35,29 @@ impl Compression {
 
 /// The result of a compression attempt.
 pub struct CompressedChunk {
-    pub bytes: Vec<u8>,
+    pub bytes: bytes::Bytes,
     pub algorithm: Compression,
 }
 
 /// Compresses a chunk when that is worthwhile.
-pub fn maybe_compress_chunk(chunk: &[u8], enabled: bool, min_size_bytes: u64) -> CompressedChunk {
+pub fn maybe_compress_chunk(chunk: bytes::Bytes, enabled: bool, min_size_bytes: u64) -> CompressedChunk {
     if !enabled || (chunk.len() as u64) < min_size_bytes {
         return CompressedChunk {
-            bytes: chunk.to_vec(),
+            bytes: chunk,
             algorithm: Compression::None,
         };
     }
 
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    if encoder.write_all(chunk).is_err() {
+    if encoder.write_all(&chunk).is_err() {
         return CompressedChunk {
-            bytes: chunk.to_vec(),
+            bytes: chunk,
             algorithm: Compression::None,
         };
     }
     let Ok(gzipped) = encoder.finish() else {
         return CompressedChunk {
-            bytes: chunk.to_vec(),
+            bytes: chunk,
             algorithm: Compression::None,
         };
     };
@@ -65,13 +65,13 @@ pub fn maybe_compress_chunk(chunk: &[u8], enabled: bool, min_size_bytes: u64) ->
     // Strictly smaller, not merely equal: an equal-size result only adds a decode step.
     if gzipped.len() >= chunk.len() {
         return CompressedChunk {
-            bytes: chunk.to_vec(),
+            bytes: chunk,
             algorithm: Compression::None,
         };
     }
 
     CompressedChunk {
-        bytes: gzipped,
+        bytes: gzipped.into(),
         algorithm: Compression::Gzip,
     }
 }
@@ -81,12 +81,12 @@ pub fn maybe_compress_chunk(chunk: &[u8], enabled: bool, min_size_bytes: u64) ->
 /// A failure here is a real error, not something to paper over: the row says the part is
 /// gzip, so returning the compressed bytes would serve a corrupt object under the correct
 /// `Content-Length`.
-pub fn decompress_chunk(bytes: &[u8], algorithm: Compression) -> Result<Vec<u8>, std::io::Error> {
+pub fn decompress_chunk(bytes: Vec<u8>, algorithm: Compression) -> Result<Vec<u8>, std::io::Error> {
     match algorithm {
-        Compression::None => Ok(bytes.to_vec()),
+        Compression::None => Ok(bytes),
         Compression::Gzip => {
             use std::io::Read as _;
-            let mut decoder = flate2::read::GzDecoder::new(bytes);
+            let mut decoder = flate2::read::GzDecoder::new(bytes.as_slice());
             let mut out = Vec::with_capacity(bytes.len() * 4);
             decoder.read_to_end(&mut out)?;
             Ok(out)
@@ -101,10 +101,13 @@ mod tests {
     #[test]
     fn compressible_data_shrinks() {
         let chunk = vec![b'a'; 8192];
-        let result = maybe_compress_chunk(&chunk, true, 1024);
+        let result = maybe_compress_chunk(chunk.clone().into(), true, 1024);
         assert_eq!(result.algorithm, Compression::Gzip);
         assert!(result.bytes.len() < chunk.len());
-        assert_eq!(decompress_chunk(&result.bytes, result.algorithm).unwrap(), chunk);
+        assert_eq!(
+            decompress_chunk(result.bytes.to_vec(), result.algorithm).unwrap(),
+            chunk
+        );
     }
 
     #[test]
@@ -115,7 +118,7 @@ mod tests {
         let mut chunk = vec![0u8; 4096];
         rand::rng().fill_bytes(&mut chunk);
 
-        let result = maybe_compress_chunk(&chunk, true, 1024);
+        let result = maybe_compress_chunk(chunk.clone().into(), true, 1024);
         assert_eq!(result.algorithm, Compression::None);
         assert_eq!(result.bytes, chunk);
     }
@@ -123,16 +126,22 @@ mod tests {
     #[test]
     fn below_the_floor_is_never_attempted() {
         let chunk = vec![b'a'; 100];
-        let result = maybe_compress_chunk(&chunk, true, 1024);
+        let result = maybe_compress_chunk(chunk.clone().into(), true, 1024);
         assert_eq!(result.algorithm, Compression::None);
     }
 
     #[test]
-    fn disabled_means_untouched() {
+    fn raw_round_trip_reuses_the_allocation() {
         let chunk = vec![b'a'; 8192];
-        let result = maybe_compress_chunk(&chunk, false, 0);
+        let original = chunk.as_ptr();
+        let result = maybe_compress_chunk(chunk.into(), false, 0);
         assert_eq!(result.algorithm, Compression::None);
-        assert_eq!(result.bytes, chunk);
+        assert_eq!(result.bytes.as_ptr(), original);
+        let raw = result.bytes.to_vec();
+        let downloaded = raw.as_ptr();
+        let decoded = decompress_chunk(raw, result.algorithm).unwrap();
+        assert_eq!(decoded.as_ptr(), downloaded);
+        assert_eq!(decoded, vec![b'a'; 8192]);
     }
 
     #[test]

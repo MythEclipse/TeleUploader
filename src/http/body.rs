@@ -13,11 +13,15 @@ use laravel::http::Request;
 /// The ceiling is the framework's `LimitBody`, which is why the S3 routes raise it: a single
 /// PUT may be up to `MAX_REQUEST_BODY_BYTES`.
 pub async fn read_body(request: Request) -> Result<Vec<u8>, String> {
+    read_body_bytes(request).await.map(Vec::from)
+}
+
+/// Share the collected allocation across S3 chunks and Telegram retries.
+pub async fn read_body_bytes(request: Request) -> Result<bytes::Bytes, String> {
     let http_request = request.into_http();
 
     axum::body::to_bytes(http_request.into_body(), usize::MAX)
         .await
-        .map(|bytes| bytes.to_vec())
         .map_err(|e| e.to_string())
 }
 

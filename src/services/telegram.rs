@@ -51,7 +51,7 @@ const FILE_INFO_CACHE_CAPACITY: u64 = 100_000;
 /// those per concurrent upload is the difference between a working service and an OOM.
 #[derive(Debug, Clone)]
 pub enum FileChunk {
-    Bytes(Vec<u8>),
+    Bytes(bytes::Bytes),
     Path(PathBuf),
 }
 
@@ -488,7 +488,10 @@ impl BotPool {
         caption: Option<&str>,
     ) -> Result<reqwest::multipart::Form, TelegramError> {
         let part = match chunk {
-            FileChunk::Bytes(bytes) => reqwest::multipart::Part::bytes(bytes).file_name(upload_name.to_owned()),
+            FileChunk::Bytes(bytes) => {
+                let length = bytes.len() as u64;
+                reqwest::multipart::Part::stream_with_length(bytes, length).file_name(upload_name.to_owned())
+            }
             FileChunk::Path(path) => {
                 let file = tokio::fs::File::open(&path).await.map_err(|e| TelegramError {
                     message: format!("cannot open {} for upload: {e}", path.display()),
@@ -721,6 +724,31 @@ fn extract_uploaded_file(result: &Value, file_type: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retry_shares_the_upload_buffer() {
+        let payload = bytes::Bytes::from(vec![42; 4096]);
+        let chunk = FileChunk::Bytes(payload.clone());
+        let FileChunk::Bytes(retry) = chunk.clone() else {
+            unreachable!()
+        };
+        assert_eq!(retry.as_ptr(), payload.as_ptr());
+        assert_eq!(retry, payload);
+
+        let pool = BotPool::new(Vec::new(), 1, 42);
+        for attempt in [chunk.clone(), chunk] {
+            let form = pool.build_form(attempt, "upload.bin", None).await.unwrap();
+            let mut request = reqwest::Client::new()
+                .post("http://localhost/")
+                .multipart(form)
+                .build()
+                .unwrap();
+            let body = request.body_mut().take().unwrap();
+            let data = http_body_util::BodyExt::collect(body).await.unwrap().to_bytes();
+            assert_eq!(request.headers()["content-length"], data.len().to_string());
+            assert!(data.windows(payload.len()).any(|window| window == payload));
+        }
+    }
 
     #[test]
     fn documents_get_an_opaque_extension() {

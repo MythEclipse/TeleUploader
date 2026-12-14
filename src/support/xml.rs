@@ -171,11 +171,11 @@ pub fn list_bucket_v2_result_xml(
         .unwrap_or_default();
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResultV2 \
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult \
          xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n  <Name>{}</Name>\n  <Prefix>{}</Prefix>\n  \
          <MaxKeys>{max_keys}</MaxKeys>\n  <KeyCount>{key_count}</KeyCount>\n  {delimiter_element}\n  {encoding}\n  \
          {token_element}\n  <IsTruncated>{is_truncated}</IsTruncated>\n  {}\n  {}\n  {next_token_element}\n\
-         </ListBucketResultV2>",
+         </ListBucketResult>",
         escape_xml(bucket_name),
         encode_key(prefix, encoding_type),
         contents_xml(objects, encoding_type),
@@ -457,6 +457,14 @@ mod tests {
     #[test]
     fn escapes_every_metacharacter() {
         assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+    }
+
+    #[test]
+    fn list_objects_v2_uses_the_s3_result_root_element() {
+        let xml = list_bucket_v2_result_xml("bucket", &[], &[], false, 1000, "", None, None, None, 0, None);
+        assert!(xml.contains("<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"));
+        assert!(xml.ends_with("</ListBucketResult>"));
+        assert!(!xml.contains("ListBucketResultV2"));
     }
 
     #[test]

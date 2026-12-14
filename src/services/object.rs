@@ -30,7 +30,7 @@ use futures_util::stream::StreamExt;
 use crate::models::file::File;
 use crate::models::file_part::FilePart;
 use crate::models::multipart_part::MultipartPart;
-use crate::models::multipart_upload::{MultipartUpload, STATUS_ABORTED, STATUS_COMPLETED};
+use crate::models::multipart_upload::{MultipartUpload, STATUS_ABORTED, STATUS_COMPLETED, STATUS_IN_PROGRESS};
 use crate::services::telegram::{BotPool, FileChunk};
 use crate::support::compress::{Compression, maybe_compress_chunk};
 use crate::support::crypto::sha256_hex;
@@ -183,7 +183,7 @@ async fn upload_chunks(pool: &BotPool, body: bytes::Bytes, key: &str) -> Result<
     // An empty object still needs one stored document, so every object is uniform.
     if body.is_empty() {
         let forwarded = pool
-            .forward_to_storage(FileChunk::Bytes(Vec::new()), key, "document")
+            .forward_to_storage(FileChunk::Bytes(bytes::Bytes::new()), key, "document")
             .await
             .map_err(|e| ObjectError::Telegram(e.to_string()))?;
 
@@ -221,7 +221,7 @@ async fn upload_chunks(pool: &BotPool, body: bytes::Bytes, key: &str) -> Result<
             let pool = pool.clone();
             let key = key.clone();
             async move {
-                let compressed = maybe_compress_chunk(&chunk, true, S3_COMPRESSION_MIN_BYTES);
+                let compressed = maybe_compress_chunk(chunk.clone(), true, S3_COMPRESSION_MIN_BYTES);
                 let stored_size_bytes = compressed.bytes.len() as i64;
 
                 let forwarded = pool
@@ -317,16 +317,21 @@ pub async fn copy_object(bucket_id: Uuid, key: &str, source: &File) -> Result<Fi
 /// and `CompleteMultipartUpload` compares that value. Compressing here would still work,
 /// but it would mean the stored size and the client's expectation differ for no gain on
 /// data the client is already choosing to split.
-pub async fn store_part(pool: &BotPool, upload_id: &str, part_number: i32, body: &[u8]) -> Result<String, ObjectError> {
+pub async fn store_part(
+    pool: &BotPool,
+    upload_id: &str,
+    part_number: i32,
+    body: bytes::Bytes,
+) -> Result<String, ObjectError> {
     // The part etag is the MD5 of the bytes the client sent, which is what
     // `CompleteMultipartUpload` compares against.
     let etag = {
         use md5::Digest as _;
-        hex::encode(md5::Md5::digest(body))
+        hex::encode(md5::Md5::digest(&body))
     };
 
     let forwarded = pool
-        .forward_to_storage(FileChunk::Bytes(body.to_vec()), "part", "document")
+        .forward_to_storage(FileChunk::Bytes(body.clone()), "part", "document")
         .await
         .map_err(|e| ObjectError::Telegram(e.to_string()))?;
 
@@ -399,6 +404,13 @@ pub async fn complete_multipart(
         }
 
         ordered.push(found);
+    }
+
+    let part_sizes: Vec<i64> = ordered.iter().map(|part| part.size_bytes).collect();
+    if !valid_multipart_part_sizes(&part_sizes) {
+        return Err(ObjectError::InvalidPart(
+            "Every part except the last must be at least 5 MiB.".to_owned(),
+        ));
     }
 
     // Parts must be listed in ascending order, which is what makes the assembled object
@@ -485,18 +497,38 @@ pub async fn complete_multipart(
     Ok(etag)
 }
 
+fn valid_multipart_part_sizes(sizes: &[i64]) -> bool {
+    sizes
+        .iter()
+        .take(sizes.len().saturating_sub(1))
+        .all(|size| *size >= 5 * 1024 * 1024)
+}
+
 /// Abandons a multipart upload, discarding its parts.
 pub async fn abort_multipart(pool: &BotPool, bucket_id: Uuid, key: &str, upload_id: &str) -> Result<(), ObjectError> {
-    let _ = (pool, bucket_id, key);
+    let _ = pool;
+
+    let upload = MultipartUpload::query()
+        .filter(MultipartUpload::upload_id.eq(upload_id))
+        .filter(MultipartUpload::bucket_id.eq(bucket_id))
+        .filter(MultipartUpload::s3_key.eq(key))
+        .filter(MultipartUpload::status.eq(STATUS_IN_PROGRESS))
+        .first()
+        .await
+        .map_err(|e| ObjectError::Database(e.to_string()))?
+        .ok_or_else(|| ObjectError::InvalidPart("The multipart upload does not exist.".to_owned()))?;
 
     MultipartPart::query()
-        .filter(MultipartPart::upload_id.eq(upload_id))
+        .filter(MultipartPart::upload_id.eq(&upload.upload_id))
         .delete()
         .await
         .map_err(|e| ObjectError::Database(e.to_string()))?;
 
     update!(MultipartUpload::query()
-        .filter(MultipartUpload::upload_id.eq(upload_id)) {
+        .filter(MultipartUpload::upload_id.eq(&upload.upload_id))
+        .filter(MultipartUpload::bucket_id.eq(bucket_id))
+        .filter(MultipartUpload::s3_key.eq(key))
+        .filter(MultipartUpload::status.eq(STATUS_IN_PROGRESS)) {
         status: STATUS_ABORTED,
     })
     .await
@@ -606,6 +638,14 @@ pub async fn serve_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipart_minimum_size_exempts_only_the_final_part() {
+        let minimum = 5 * 1024 * 1024;
+        assert!(valid_multipart_part_sizes(&[minimum, 1]));
+        assert!(!valid_multipart_part_sizes(&[minimum - 1, 1]));
+        assert!(valid_multipart_part_sizes(&[1]));
+    }
 
     #[test]
     fn chunk_plan_covers_every_byte_exactly_once() {
