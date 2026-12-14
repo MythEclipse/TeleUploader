@@ -47,43 +47,54 @@ pub struct S3Path {
 ///
 /// Decoding is per segment so an encoded `/` inside a key (`a%2Fb`) stays part of the key
 /// rather than becoming a path separator.
+///
+/// The key keeps its empty segments and its trailing separator, because they are part of the
+/// name: `a//b` and `dir/` are different keys from `a/b` and `dir`. Collapsing them silently
+/// addressed a different object than the client signed for — a `PUT /bucket/a//b` overwrote
+/// `a/b`, and a folder marker (`PUT /bucket/dir/`) was stored as an object named `dir` that no
+/// delimiter listing could ever group again.
 pub fn parse_s3_path(pathname: &str) -> S3Path {
-    let parts: Vec<&str> = pathname.split('/').filter(|s| !s.is_empty()).collect();
+    // Leading separators are noise before the bucket. Only the leading ones: every separator
+    // after the bucket belongs to the key.
+    let trimmed = pathname.trim_start_matches('/');
 
-    match parts.len() {
-        0 => S3Path {
-            bucket: None,
+    let Some((bucket, rest)) = trimmed.split_once('/') else {
+        return S3Path {
+            bucket: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
             key: None,
             malformed: false,
-        },
-        1 => S3Path {
-            bucket: Some(parts[0].to_owned()),
+        };
+    };
+
+    let bucket = bucket.to_owned();
+
+    // `/bucket/` is a bucket-level request, not an object whose key is the empty string.
+    if rest.is_empty() {
+        return S3Path {
+            bucket: Some(bucket),
             key: None,
             malformed: false,
-        },
-        _ => {
-            let bucket = parts[0].to_owned();
-            let mut decoded = Vec::with_capacity(parts.len() - 1);
+        };
+    }
 
-            for segment in &parts[1..] {
-                match s3_signing::decode_uri_component_safe(segment) {
-                    Some(value) => decoded.push(value),
-                    None => {
-                        return S3Path {
-                            bucket: Some(bucket),
-                            key: None,
-                            malformed: true,
-                        };
-                    }
-                }
-            }
-
-            S3Path {
-                bucket: Some(bucket),
-                key: Some(decoded.join("/")),
-                malformed: false,
+    let mut decoded = Vec::with_capacity(rest.len());
+    for segment in rest.split('/') {
+        match s3_signing::decode_uri_component_safe(segment) {
+            Some(value) => decoded.push(value),
+            None => {
+                return S3Path {
+                    bucket: Some(bucket),
+                    key: None,
+                    malformed: true,
+                };
             }
         }
+    }
+
+    S3Path {
+        bucket: Some(bucket),
+        key: Some(decoded.join("/")),
+        malformed: false,
     }
 }
 
@@ -433,6 +444,32 @@ mod tests {
     #[test]
     fn an_encoded_space_decodes() {
         assert_eq!(parse_s3_path("/b/my%20file.txt").key.as_deref(), Some("my file.txt"));
+    }
+
+    /// An empty interior segment is part of the key.
+    ///
+    /// `filter(|s| !s.is_empty())` used to drop it, so `PUT /b/a//b` wrote the object `a/b`:
+    /// a client tidying up a key with a doubled separator silently overwrote an unrelated
+    /// object instead of creating its own.
+    #[test]
+    fn an_empty_interior_segment_is_kept() {
+        assert_eq!(parse_s3_path("/b/a//b").key.as_deref(), Some("a//b"));
+        assert_eq!(parse_s3_path("/b//a").key.as_deref(), Some("/a"));
+    }
+
+    /// A trailing separator names a different object than the same key without it.
+    ///
+    /// It is also the folder marker every recursive client writes: dropping it stored the
+    /// marker as an object called `dir`, which no `delimiter=/` listing could group.
+    #[test]
+    fn a_trailing_separator_is_kept() {
+        assert_eq!(parse_s3_path("/b/dir/").key.as_deref(), Some("dir/"));
+        assert_eq!(parse_s3_path("/b/dir/sub/").key.as_deref(), Some("dir/sub/"));
+        // `/b/` itself is a bucket request, not an object with an empty key.
+        assert_eq!(parse_s3_path("/b/").key, None);
+        assert_eq!(parse_s3_path("/b/").bucket.as_deref(), Some("b"));
+        // `/b//` names the key `/`.
+        assert_eq!(parse_s3_path("/b//").key.as_deref(), Some("/"));
     }
 
     #[test]

@@ -16,6 +16,68 @@ pub fn escape_xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Decodes the character references an XML producer may put around a value.
+///
+/// Only what this parser can be handed: the five metacharacter entities plus numeric
+/// references (`&#38;`, `&#x26;`). Anything unrecognised is copied through verbatim, because
+/// inventing a replacement would delete a key the client never asked to delete.
+///
+/// This is a single left-to-right pass rather than a chain of `replace` calls, and that is
+/// load-bearing: chained replacements decode their own output, so a key escaped as
+/// `&amp;lt;` (the literal text `&lt;`) came back as `<`.
+pub fn unescape_xml(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut cursor = 0usize;
+
+    while let Some(amp) = value[cursor..].find('&') {
+        out.push_str(&value[cursor..cursor + amp]);
+        let after = cursor + amp;
+
+        // A well-formed entity is short: `&quot;` is the longest named one, and a numeric
+        // reference stays well below this bound. The lower bound is what keeps `&;` — where
+        // the `;` is adjacent to the `&` — from producing an empty, inverted slice.
+        let entity = value[after..]
+            .find(';')
+            .filter(|offset| (2..=10).contains(offset))
+            .map(|offset| &value[after + 1..after + offset]);
+
+        match entity.map(|text| (text, decode_entity(text))) {
+            Some((text, Some(decoded))) => {
+                out.push(decoded);
+                cursor = after + text.len() + 2;
+            }
+            _ => {
+                // Not an entity this parser knows: keep the `&` and carry on.
+                out.push('&');
+                cursor = after + 1;
+            }
+        }
+    }
+
+    out.push_str(&value[cursor..]);
+    out
+}
+
+/// One entity body (the text between `&` and `;`) as the character it stands for.
+fn decode_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => return Some('&'),
+        "lt" => return Some('<'),
+        "gt" => return Some('>'),
+        "quot" => return Some('"'),
+        "apos" => return Some('\''),
+        _ => {}
+    }
+
+    let digits = entity.strip_prefix('#')?;
+    let code = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+        None => digits.parse::<u32>().ok()?,
+    };
+
+    char::from_u32(code)
+}
+
 /// An ISO-8601 timestamp with millisecond precision dropped, matching `Date#toISOString`.
 pub fn iso_date(date: DateTime<Utc>) -> String {
     date.format("%Y-%m-%dT%H:%M:%SZ").to_string()
@@ -208,6 +270,7 @@ pub fn list_parts_xml(
     key: &str,
     upload_id: &str,
     parts: &[ListedPart],
+    part_number_marker: i64,
     max_parts: i64,
     is_truncated: bool,
 ) -> String {
@@ -229,7 +292,8 @@ pub fn list_parts_xml(
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListPartsResult \
          xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n  <Bucket>{}</Bucket>\n  <Key>{}</Key>\n  \
-         <UploadId>{upload_id}</UploadId>\n  <MaxParts>{max_parts}</MaxParts>\n  \
+         <UploadId>{upload_id}</UploadId>\n  <PartNumberMarker>{part_number_marker}</PartNumberMarker>\n  \
+         <MaxParts>{max_parts}</MaxParts>\n  \
          <IsTruncated>{is_truncated}</IsTruncated>\n  {body}\n</ListPartsResult>",
         escape_xml(bucket_name),
         escape_xml(key)
@@ -244,17 +308,28 @@ pub struct ListedUpload<'a> {
     pub initiated_by: &'a str,
 }
 
-/// `GET /{bucket}?uploads` — the uploads in progress.
+/// `GET /{bucket}?uploads` — the multipart uploads still open in a bucket.
+///
+/// The next markers are the last upload the page carried, in both parts: a key alone cannot
+/// say where to resume when several uploads share it, so a client resuming from the key
+/// would be handed the same upload again.
 pub fn list_multipart_uploads_xml(
     bucket_name: &str,
     uploads: &[ListedUpload<'_>],
     max_uploads: i64,
     is_truncated: bool,
-    next_key_marker: Option<&str>,
+    key_marker: Option<&str>,
+    upload_id_marker: Option<&str>,
 ) -> String {
-    let next = next_key_marker
-        .map(|m| format!("<NextKeyMarker>{}</NextKeyMarker>", escape_xml(m)))
-        .unwrap_or_default();
+    let next = match uploads.last() {
+        Some(last) if is_truncated => format!(
+            "<NextKeyMarker>{}</NextKeyMarker>\n  \
+             <NextUploadIdMarker>{}</NextUploadIdMarker>",
+            escape_xml(last.key),
+            last.upload_id
+        ),
+        _ => String::new(),
+    };
     let body = uploads
         .iter()
         .map(|u| {
@@ -282,10 +357,13 @@ pub fn list_multipart_uploads_xml(
 
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListMultipartUploadsResult \
-         xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n  <Bucket>{}</Bucket>\n  <KeyMarker></KeyMarker>\n  \
-         <UploadIdMarker></UploadIdMarker>\n  {next}\n  <MaxUploads>{max_uploads}</MaxUploads>\n  \
-         <IsTruncated>{is_truncated}</IsTruncated>\n  {body}\n</ListMultipartUploadsResult>",
-        escape_xml(bucket_name)
+         xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n  <Bucket>{}</Bucket>\n  \
+         <KeyMarker>{}</KeyMarker>\n  <UploadIdMarker>{}</UploadIdMarker>\n  {next}\n  \
+         <MaxUploads>{max_uploads}</MaxUploads>\n  <IsTruncated>{is_truncated}</IsTruncated>\n  \
+         {body}\n</ListMultipartUploadsResult>",
+        escape_xml(bucket_name),
+        key_marker.map(escape_xml).unwrap_or_default(),
+        upload_id_marker.unwrap_or_default()
     )
 }
 
@@ -357,7 +435,10 @@ pub fn parse_delete_objects_body(body: &str) -> (Vec<String>, bool) {
     while let Some(start) = rest.find("<Key>") {
         let after = &rest[start + 5..];
         let Some(end) = after.find("</Key>") else { break };
-        keys.push(after[..end].to_owned());
+        // The body is XML, so a key containing `&`, `<`, `>` or a quote arrives escaped.
+        // Storing the escaped text addressed a key that does not exist: the delete reported
+        // success and the object stayed, which is the worst of both outcomes.
+        keys.push(unescape_xml(&after[..end]));
         rest = &after[end + 6..];
     }
 
@@ -457,6 +538,92 @@ mod tests {
     #[test]
     fn escapes_every_metacharacter() {
         assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+    }
+
+    #[test]
+    fn unescapes_every_metacharacter() {
+        assert_eq!(unescape_xml("a&amp;b&lt;c&gt;d&quot;e&apos;f"), "a&b<c>d\"e'f");
+    }
+
+    #[test]
+    fn unescape_is_the_inverse_of_escape() {
+        let key = "a&b<c>d\"e'f/nested/";
+
+        assert_eq!(unescape_xml(&escape_xml(key)), key);
+    }
+
+    /// `&amp;lt;` is the escaped form of the text `&lt;`, not of `<`.
+    ///
+    /// Chained `replace` calls decode their own output and turn it into `<`, which would
+    /// delete a key nobody named.
+    #[test]
+    fn a_double_escaped_entity_stays_literal() {
+        assert_eq!(unescape_xml("&amp;lt;"), "&lt;");
+        assert_eq!(unescape_xml("&amp;amp;"), "&amp;");
+    }
+
+    #[test]
+    fn numeric_character_references_decode() {
+        assert_eq!(unescape_xml("a&#38;b"), "a&b");
+        assert_eq!(unescape_xml("a&#x26;b"), "a&b");
+        assert_eq!(unescape_xml("&#60;"), "<");
+    }
+
+    /// Builds a listed upload for the XML tests.
+    fn upload<'a>(key: &'a str, upload_id: &'a str) -> ListedUpload<'a> {
+        ListedUpload {
+            key,
+            upload_id,
+            initiated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0)
+                .expect("the epoch is a valid timestamp"),
+            initiated_by: "s3",
+        }
+    }
+
+    /// A truncated upload listing names both parts of the position to resume from.
+    ///
+    /// It used to name only the key, and echoed empty request markers: two uploads that share
+    /// a key could not be told apart, so a resuming client was handed the same upload again.
+    #[test]
+    fn list_multipart_uploads_carries_both_next_markers() {
+        let uploads = [upload("a/1", "u1"), upload("a/1", "u2")];
+
+        let truncated = list_multipart_uploads_xml("b", &uploads, 2, true, Some("a/0"), Some("u0"));
+
+        assert!(truncated.contains("<KeyMarker>a/0</KeyMarker>"));
+        assert!(truncated.contains("<UploadIdMarker>u0</UploadIdMarker>"));
+        assert!(truncated.contains("<NextKeyMarker>a/1</NextKeyMarker>"));
+        assert!(truncated.contains("<NextUploadIdMarker>u2</NextUploadIdMarker>"));
+
+        // A complete page has nowhere to resume to, so it carries no next markers.
+        let complete = list_multipart_uploads_xml("b", &uploads, 2, false, None, None);
+
+        assert!(!complete.contains("NextKeyMarker"));
+        assert!(!complete.contains("NextUploadIdMarker"));
+    }
+
+    #[test]
+    fn an_unknown_or_unterminated_entity_is_left_alone() {
+        assert_eq!(unescape_xml("a&nbsp;b"), "a&nbsp;b");
+        assert_eq!(unescape_xml("100% & more"), "100% & more");
+        assert_eq!(unescape_xml("&"), "&");
+        assert_eq!(unescape_xml("&#xZZ;"), "&#xZZ;");
+        // A `;` adjacent to the `&` has no entity body between them; it must not slice
+        // backwards.
+        assert_eq!(unescape_xml("&;"), "&;");
+        assert_eq!(unescape_xml("&&;"), "&&;");
+    }
+
+    /// A delete request may name a key that contains XML metacharacters.
+    #[test]
+    fn delete_body_decodes_entities_in_keys() {
+        let body = "<Delete><Object><Key>a&amp;b.txt</Key></Object>\
+                    <Object><Key>&lt;tag&gt;.log</Key></Object></Delete>";
+
+        let (keys, quiet) = parse_delete_objects_body(body);
+
+        assert_eq!(keys, vec!["a&b.txt".to_owned(), "<tag>.log".to_owned()]);
+        assert!(!quiet);
     }
 
     #[test]

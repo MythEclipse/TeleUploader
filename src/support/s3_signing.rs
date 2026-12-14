@@ -455,6 +455,13 @@ pub fn verify_presigned_url(input: PresignedInput<'_>, resolver: &dyn Credential
     if input.now > signed_at + chrono::Duration::seconds(expires) {
         return SigV4Result::rejected("AccessDenied");
     }
+    // A URL presented before the moment it was signed was either minted for later (a token
+    // replayed too early) or signed by a clock that is wrong by more than the fifteen minutes
+    // a header-authenticated request is allowed. The same tolerance applies in both
+    // directions, so a client a few minutes fast is not locked out.
+    if signed_at > input.now + chrono::Duration::seconds(MAX_CLOCK_SKEW_SECONDS) {
+        return SigV4Result::rejected("AccessDenied");
+    }
 
     let Some((access_key, date_stamp, credential_region, service, termination)) = parse_credential_scope(credential)
     else {
@@ -560,6 +567,99 @@ pub fn verify_body_hash(body_sha256: &str, headers: &[(String, String)]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resolver that knows no key, so verification stops before any signature compare.
+    struct NoCredentials;
+
+    impl CredentialResolver for NoCredentials {
+        fn resolve_secret(&self, _access_key: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// Builds a presigned query signed at `signed_at` with a one-hour expiry.
+    fn presigned_query(signed_at: DateTime<Utc>) -> Vec<(String, String)> {
+        let stamp = signed_at.format("%Y%m%dT%H%M%SZ").to_string();
+        let date = signed_at.format("%Y%m%d").to_string();
+
+        [
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_owned()),
+            ("X-Amz-Credential", format!("AKID/{date}/us-east-1/s3/aws4_request")),
+            ("X-Amz-Date", stamp),
+            ("X-Amz-Expires", "3600".to_owned()),
+            ("X-Amz-SignedHeaders", "host".to_owned()),
+            ("X-Amz-Signature", "00".repeat(32)),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+    }
+
+    /// A URL presented before it was signed is refused.
+    ///
+    /// The expiry was checked and the not-before rule was not, so a presigned URL minted for
+    /// tomorrow worked today — and a skewed signing host was never noticed. The contrast in
+    /// this test is what makes it specific: an in-window URL gets past the time checks and
+    /// fails on the credential lookup instead.
+    #[test]
+    fn a_presigned_url_is_refused_before_it_was_signed() {
+        let now = Utc::now();
+
+        let future = verify_presigned_url(
+            PresignedInput {
+                method: "GET",
+                path: "/bucket/key",
+                query: &presigned_query(now + chrono::Duration::hours(2)),
+                headers: &[],
+                host: "s3.test",
+                now,
+            },
+            &NoCredentials,
+            "us-east-1",
+        );
+        assert!(!future.is_valid);
+        assert_eq!(future.error_code, Some("AccessDenied"));
+
+        let usable = verify_presigned_url(
+            PresignedInput {
+                method: "GET",
+                path: "/bucket/key",
+                query: &presigned_query(now - chrono::Duration::minutes(5)),
+                headers: &[],
+                host: "s3.test",
+                now,
+            },
+            &NoCredentials,
+            "us-east-1",
+        );
+        assert!(!usable.is_valid, "unknown credentials still fail the signature");
+        assert_eq!(
+            usable.error_code,
+            Some("SignatureDoesNotMatch"),
+            "an in-window URL must get past the time checks"
+        );
+    }
+
+    /// A clock a few minutes fast is inside the same tolerance the header path allows.
+    #[test]
+    fn a_slightly_fast_clock_is_accepted_by_the_time_checks() {
+        let now = Utc::now();
+
+        let result = verify_presigned_url(
+            PresignedInput {
+                method: "GET",
+                path: "/bucket/key",
+                query: &presigned_query(now + chrono::Duration::minutes(5)),
+                headers: &[],
+                host: "s3.test",
+                now,
+            },
+            &NoCredentials,
+            "us-east-1",
+        );
+
+        assert_eq!(result.error_code, Some("SignatureDoesNotMatch"));
+    }
 
     #[test]
     fn rejects_malformed_percent_escape() {

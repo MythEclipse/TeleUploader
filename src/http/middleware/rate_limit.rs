@@ -6,7 +6,7 @@
 //!
 //! The store is bounded. An unbounded `HashMap` keyed by client IP is a memory leak an
 //! attacker controls, so expired entries are swept on insert and, once the map is at
-//! capacity, the oldest entry is dropped to make room.
+//! capacity, the entry closest to expiry is dropped to make room.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -82,10 +82,10 @@ fn check(key: &str, window: Duration, max_requests: u64) -> bool {
     if store.len() >= MAX_STORE_ENTRIES {
         store.retain(|_, entry| now < entry.reset_at);
         while store.len() >= MAX_STORE_ENTRIES {
-            let Some(oldest) = store.keys().next().cloned() else {
+            let Some(victim) = eviction_victim(&store) else {
                 break;
             };
-            store.remove(&oldest);
+            store.remove(&victim);
         }
     }
 
@@ -97,6 +97,18 @@ fn check(key: &str, window: Duration, max_requests: u64) -> bool {
         },
     );
     true
+}
+
+/// Picks the entry to drop when the store is full.
+///
+/// The victim is the entry closest to expiry: its window is nearly over, so forgetting it
+/// costs the least protection. `HashMap` iteration order is arbitrary, which is why the
+/// victim is chosen by `reset_at` rather than by position.
+fn eviction_victim(store: &HashMap<String, Entry>) -> Option<String> {
+    store
+        .iter()
+        .min_by_key(|(_, entry)| entry.reset_at)
+        .map(|(key, _)| key.clone())
 }
 
 /// Drops every expired entry. Called from the housekeeping tick.
@@ -161,5 +173,32 @@ mod tests {
         let window = Duration::ZERO;
         assert!(check("test-d", window, 1));
         assert!(check("test-d", window, 1));
+    }
+
+    /// The store is bounded by dropping the entry closest to expiry, not an arbitrary one.
+    ///
+    /// `store.keys().next()` on a `HashMap` returns whatever the hash order happens to put
+    /// first, so the eviction this replaced could drop the counter of the client currently
+    /// being throttled and hand it a fresh budget.
+    #[test]
+    fn the_entry_closest_to_expiry_is_dropped_first() {
+        let now = Instant::now();
+        let mut store = HashMap::new();
+        for (key, millis) in [("long", 5_000u64), ("short", 1_000), ("middle", 3_000)] {
+            store.insert(
+                key.to_owned(),
+                Entry {
+                    count: 1,
+                    reset_at: now + Duration::from_millis(millis),
+                },
+            );
+        }
+
+        assert_eq!(eviction_victim(&store).as_deref(), Some("short"));
+
+        store.remove("short");
+        assert_eq!(eviction_victim(&store).as_deref(), Some("middle"));
+
+        assert_eq!(eviction_victim(&HashMap::new()), None);
     }
 }

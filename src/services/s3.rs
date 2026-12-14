@@ -147,7 +147,7 @@ pub async fn dispatch(
 
     // ── Bucket level ──
     let Some(key) = key else {
-        return dispatch_bucket(context, request, bucket, method, query).await;
+        return dispatch_bucket(context, request, bucket, method, query, headers).await;
     };
 
     // ── Object level: multipart first, because those parameters change the meaning ──
@@ -163,10 +163,11 @@ pub async fn dispatch(
         };
 
         if has(query, "partNumber") && method == "PUT" {
-            return upload_part(context, request, bucket, key, upload_id, query).await;
+            return upload_part(context, request, bucket, key, upload_id, query, headers).await;
         }
         if method == "POST" {
-            let body = read_body_text(request).await?;
+            let resource = format!("/{bucket}/{key}");
+            let body = read_body_text(request, headers, &resource).await?;
             return complete_multipart_upload(context, bucket, key, upload_id, &body).await;
         }
         if method == "DELETE" {
@@ -202,6 +203,7 @@ async fn dispatch_bucket(
     bucket: &str,
     method: &str,
     query: &[(String, String)],
+    headers: &[(String, String)],
 ) -> Result<Response, S3Error> {
     match method {
         "GET" => {
@@ -224,7 +226,8 @@ async fn dispatch_bucket(
         "DELETE" => delete_bucket(context, bucket).await,
         "POST" => {
             if has(query, "delete") {
-                let body = read_body_text(request).await?;
+                let resource = format!("/{bucket}");
+                let body = read_body_text(request, headers, &resource).await?;
                 return delete_objects(context, bucket, &body).await;
             }
             if has(query, "tagging") {
@@ -243,12 +246,35 @@ async fn dispatch_bucket(
 ///
 /// These bodies are small XML documents (a delete list, a complete-multipart list), so
 /// buffering is correct. Object bodies never come through here.
-async fn read_body_text(request: Request) -> Result<String, S3Error> {
+async fn read_body_text(request: Request, headers: &[(String, String)], resource: &str) -> Result<String, S3Error> {
     let bytes = crate::http::body::read_body(request)
         .await
-        .map_err(|e| S3Error::invalid_argument(format!("cannot read the request body: {e}"), "/"))?;
+        .map_err(|e| S3Error::invalid_argument(format!("cannot read the request body: {e}"), resource))?;
 
-    String::from_utf8(bytes).map_err(|_| S3Error::malformed_xml("/"))
+    verify_body(&bytes, headers, resource)?;
+
+    String::from_utf8(bytes).map_err(|_| S3Error::malformed_xml(resource))
+}
+
+/// Refuses a body that does not hash to what the client signed.
+///
+/// `x-amz-content-sha256` is part of the canonical request, so the signature proves WHO sent
+/// these headers; comparing the body against it is what proves the bytes arrived unaltered.
+/// The signature check documented this as the second half of the contract and nothing ever
+/// called it, so a truncated or corrupted PUT was stored under the right key with the wrong
+/// content and answered `200`, which is the one outcome a storage service must never produce.
+///
+/// A presigned upload signs `UNSIGNED-PAYLOAD` and claims no hash, so there is nothing to
+/// compare and nothing to refuse.
+fn verify_body(body: &[u8], headers: &[(String, String)], resource: &str) -> Result<(), S3Error> {
+    use sha2::Digest;
+
+    let digest = hex::encode(sha2::Sha256::digest(body));
+
+    match crate::support::s3_signing::verify_body_hash(&digest, headers) {
+        Some(_) => Err(S3Error::bad_digest(resource)),
+        None => Ok(()),
+    }
 }
 
 /// `GET /` — the buckets in the caller's organization.
@@ -408,11 +434,7 @@ async fn list_objects_v1(context: &S3Context, bucket: &str, query: &[(String, St
         })
         .collect();
 
-    let next_marker = if rows.is_truncated {
-        rows.objects.last().map(|row| row.key.clone())
-    } else {
-        None
-    };
+    let next_marker = rows.next_marker.clone();
 
     Ok(context.xml(
         StatusCode::OK,
@@ -460,11 +482,9 @@ async fn list_objects_v2(context: &S3Context, bucket: &str, query: &[(String, St
         })
         .collect();
 
-    let next_token = if rows.is_truncated {
-        rows.objects.last().map(|row| row.key.clone())
-    } else {
-        None
-    };
+    let next_token = rows.next_marker.clone();
+    // `KeyCount` counts every entry the response carries, prefixes included.
+    let key_count = (objects.len() + rows.prefixes.len()) as i64;
 
     Ok(context.xml(
         StatusCode::OK,
@@ -478,7 +498,7 @@ async fn list_objects_v2(context: &S3Context, bucket: &str, query: &[(String, St
             delimiter,
             continuation,
             next_token.as_deref(),
-            objects.len() as i64,
+            key_count,
             encoding,
         ),
     ))
@@ -498,6 +518,9 @@ struct ListingRows {
     objects: Vec<ListingRow>,
     prefixes: Vec<String>,
     is_truncated: bool,
+    /// The last key this page consumed, which the client resumes after. `None` when the
+    /// listing is complete: a token for a finished listing makes a client ask again forever.
+    next_marker: Option<String>,
 }
 
 /// Runs a listing query.
@@ -513,7 +536,7 @@ async fn list_rows(
 ) -> Result<ListingRows, S3Error> {
     let resource = format!("/{bucket_id}");
 
-    // Fetch one extra row to detect truncation without a second query.
+    // Fetch one extra row: a page can only be known to be complete by failing to fill it.
     let fetch_limit = limit.saturating_add(1).max(1) as u64;
 
     let mut query = File::query()
@@ -532,53 +555,128 @@ async fn list_rows(
         .await
         .map_err(|e| S3Error::internal(e.to_string(), resource))?;
 
-    let mut objects = Vec::new();
+    let candidates: Vec<ListingRow> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let key = row.s3_key.clone()?;
+            Some(ListingRow {
+                key,
+                size_bytes: row.size_bytes,
+                // The ETag is the file hash when present; a row without one still needs a
+                // stable value, so the public id is used rather than an empty string.
+                etag: row.file_hash.clone().unwrap_or_else(|| row.public_id.clone()),
+                last_modified: crate::support::time::to_utc_or_now(row.created_at),
+                mime_type: row.mime_type,
+            })
+        })
+        .collect();
+
+    Ok(fold_listing(candidates, prefix, delimiter, after, limit))
+}
+
+/// Folds fetched rows into the entries one response carries.
+///
+/// An entry is either an object or a common prefix, and `max-keys` counts entries — that is
+/// the unit S3 documents. Counting only objects was wrong in both directions: a page whose
+/// extra row folded into a new prefix reported `IsTruncated=false` while unread keys
+/// remained, so a client stopped early and never saw them; and a bucket of grouped folders
+/// returned every prefix in one page no matter what `max-keys` said.
+fn fold_listing(
+    rows: Vec<ListingRow>,
+    prefix: &str,
+    delimiter: Option<&str>,
+    after: Option<&str>,
+    limit: i64,
+) -> ListingRows {
+    let fetched = rows.len();
+    let mut objects: Vec<ListingRow> = Vec::new();
     let mut prefixes: Vec<String> = Vec::new();
-    let mut seen_prefixes = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut next_marker: Option<String> = None;
+
+    // `max-keys=0` asks for no entries, and there is no key a page of nothing could resume
+    // after. S3 answers with an empty, complete result, not a truncated one.
+    if limit <= 0 {
+        return ListingRows {
+            objects,
+            prefixes,
+            is_truncated: false,
+            next_marker: None,
+        };
+    }
+
+    let budget = limit as usize;
+    let delimiter = delimiter.filter(|delimiter| !delimiter.is_empty());
+
+    // A marker resuming INSIDE a group means the previous page already reported that group
+    // as a common prefix; it must not be reported a second time.
+    let resumed_inside = after.filter(|marker| !marker.is_empty());
+
+    let mut entries = 0usize;
+    let mut consumed = 0usize;
+    let mut is_truncated = false;
 
     for row in rows {
-        let Some(s3_key) = row.s3_key.clone() else {
-            continue;
-        };
+        let key = row.key.clone();
 
         // With a delimiter, a key whose remainder after the prefix contains the delimiter
         // belongs to a common prefix rather than to the listing itself.
-        if let Some(delimiter) = delimiter.filter(|d| !d.is_empty()) {
-            let remainder = s3_key.strip_prefix(prefix).unwrap_or(&s3_key);
-            if let Some(position) = remainder.find(delimiter) {
-                let common = format!("{prefix}{}", &remainder[..position + delimiter.len()]);
-                if seen_prefixes.insert(common.clone()) {
-                    prefixes.push(common);
+        let common = delimiter.and_then(|delimiter| {
+            let remainder = row.key.strip_prefix(prefix).unwrap_or(&row.key);
+            remainder
+                .find(delimiter)
+                .map(|position| format!("{prefix}{}", &remainder[..position + delimiter.len()]))
+        });
+
+        // A row that continues a prefix already on this page costs no entry: the group was
+        // counted once, when its first key was folded.
+        let needs_entry = common.as_ref().is_none_or(|name| !seen.contains(name));
+
+        if needs_entry && entries == budget {
+            is_truncated = true;
+            break;
+        }
+
+        match common {
+            Some(name) => {
+                if needs_entry {
+                    seen.insert(name.clone());
+                    // `starts_with` covers both a marker that IS the prefix and one that
+                    // points at a key inside the group.
+                    let already_reported = resumed_inside.is_some_and(|marker| marker.starts_with(&name));
+                    if !already_reported {
+                        prefixes.push(name);
+                        entries += 1;
+                    }
                 }
-                continue;
+            }
+            None => {
+                objects.push(row);
+                entries += 1;
             }
         }
 
-        let last_modified = crate::support::time::to_utc_or_now(row.created_at);
-
-        // The ETag is the file hash when present; a row without one still needs a stable
-        // value, so the public id is used rather than an empty string.
-        let etag = row.file_hash.clone().unwrap_or_else(|| row.public_id.clone());
-
-        objects.push(ListingRow {
-            key: s3_key,
-            size_bytes: row.size_bytes,
-            etag,
-            last_modified,
-            mime_type: row.mime_type,
-        });
+        consumed += 1;
+        next_marker = Some(key);
     }
 
-    let is_truncated = objects.len() as i64 > limit;
-    if is_truncated {
-        objects.truncate(limit as usize);
+    // Every fetched row was consumed, and there are more rows than one page holds: whether
+    // further keys exist cannot be known from here, so the only safe answer is "there may
+    // be". A page that ran out of rows before the limit is complete.
+    if !is_truncated && consumed == fetched && fetched as i64 > limit {
+        is_truncated = true;
     }
 
-    Ok(ListingRows {
+    if !is_truncated {
+        next_marker = None;
+    }
+
+    ListingRows {
         objects,
         prefixes,
         is_truncated,
-    })
+        next_marker,
+    }
 }
 
 /// `POST /{bucket}?delete` — batch delete.
@@ -697,9 +795,12 @@ async fn put_object(
         return copy_object(context, found.id, key, source).await;
     }
 
-    let body = crate::http::body::read_body_bytes(request).await.map_err(|e| {
-        S3Error::invalid_argument(format!("cannot read the request body: {e}"), format!("/{bucket}/{key}"))
-    })?;
+    let resource = format!("/{bucket}/{key}");
+    let body = crate::http::body::read_body_bytes(request)
+        .await
+        .map_err(|e| S3Error::invalid_argument(format!("cannot read the request body: {e}"), resource.clone()))?;
+
+    verify_body(&body, headers, &resource)?;
 
     // A clone shares the buffer rather than copying it, so this keeps the fallback cheap:
     // the body moves into `write_object`, and the hash is only computed if that row somehow
@@ -818,6 +919,7 @@ async fn upload_part(
     key: &str,
     upload_id: &str,
     query: &[(String, String)],
+    headers: &[(String, String)],
 ) -> Result<Response, S3Error> {
     let found = find_bucket(context.organization_id, bucket).await?;
 
@@ -833,9 +935,12 @@ async fn upload_part(
 
     let upload = find_open_upload(found.id, key, upload_id).await?;
 
-    let body = crate::http::body::read_body_bytes(request).await.map_err(|e| {
-        S3Error::invalid_argument(format!("cannot read the part body: {e}"), format!("/{bucket}/{key}"))
-    })?;
+    let resource = format!("/{bucket}/{key}");
+    let body = crate::http::body::read_body_bytes(request)
+        .await
+        .map_err(|e| S3Error::invalid_argument(format!("cannot read the part body: {e}"), resource.clone()))?;
+
+    verify_body(&body, headers, &resource)?;
 
     let etag = crate::services::object::store_part(&context.pool, &upload.upload_id, part_number, body)
         .await
@@ -951,13 +1056,28 @@ async fn list_parts(
         .map(|v| v.min(1000))
         .unwrap_or(1000);
 
-    let parts = MultipartPart::query()
+    // `part-number-marker` is the part the client asked to resume AFTER; a missing parameter
+    // and an explicit `0` both mean "from the first part".
+    let part_number_marker: i32 = param(query, "part-number-marker")
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(0);
+
+    // Fetch one extra part: a page holding exactly `max-parts` parts cannot show whether
+    // more follow, and this endpoint used to answer `IsTruncated=false` unconditionally —
+    // a client that re-listed after uploading more than `max-parts` parts assembled a
+    // partial object out of the parts it was told were all of them.
+    let mut parts = MultipartPart::query()
         .filter(MultipartPart::upload_id.eq(upload_id))
+        .filter(MultipartPart::part_number.gt(part_number_marker))
         .order_by(MultipartPart::part_number.asc())
-        .limit(max_parts.max(1))
+        .limit(max_parts + 1)
         .get()
         .await
         .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}/{key}")))?;
+
+    let is_truncated = parts.len() as u64 > max_parts;
+    parts.truncate(max_parts as usize);
 
     let listed: Vec<ListedPart> = parts
         .into_iter()
@@ -971,7 +1091,15 @@ async fn list_parts(
 
     Ok(context.xml(
         StatusCode::OK,
-        xml::list_parts_xml(bucket, key, upload_id, &listed, max_parts as i64, false),
+        xml::list_parts_xml(
+            bucket,
+            key,
+            upload_id,
+            &listed,
+            part_number_marker as i64,
+            max_parts as i64,
+            is_truncated,
+        ),
     ))
 }
 
@@ -989,14 +1117,47 @@ async fn list_multipart_uploads(
         .map(|v| v.min(1000))
         .unwrap_or(1000);
 
-    let uploads = MultipartUpload::query()
+    // Uploads are listed in key order — the order S3 documents and the only one a
+    // `key-marker` can resume. Ordering by initiation time made the marker meaningless: a
+    // second page re-read the first one and never advanced.
+    let key_marker = param(query, "key-marker").filter(|v| !v.is_empty());
+    // A key alone cannot resume inside a group of uploads that share it, so the id comes with
+    // it. An id without a key is meaningless and is ignored, as S3 documents.
+    let upload_id_marker = param(query, "upload-id-marker")
+        .filter(|v| !v.is_empty())
+        .filter(|_| key_marker.is_some());
+
+    let mut builder = MultipartUpload::query()
         .filter(MultipartUpload::bucket_id.eq(found.id))
-        .filter(MultipartUpload::status.eq(STATUS_IN_PROGRESS))
-        .order_by(MultipartUpload::initiated_at.asc())
-        .limit(max_uploads.max(1))
+        .filter(MultipartUpload::status.eq(STATUS_IN_PROGRESS));
+
+    if let Some(marker) = key_marker {
+        // Without an upload-id-marker S3 includes only keys strictly greater than the marker;
+        // with one, the pair decides — a key-only filter would hand back the upload the
+        // previous page ended on, and `gt` on the key alone would skip its siblings.
+        builder = match upload_id_marker {
+            Some(marker_id) => builder.filter(laravel::db::any([
+                MultipartUpload::s3_key.gt(marker),
+                laravel::db::all([
+                    MultipartUpload::s3_key.eq(marker),
+                    MultipartUpload::upload_id.gt(marker_id),
+                ]),
+            ])),
+            None => builder.filter(MultipartUpload::s3_key.gt(marker)),
+        };
+    }
+
+    // One extra upload, because a full page cannot show whether more follow.
+    let mut uploads = builder
+        .order_by(MultipartUpload::s3_key.asc())
+        .order_by(MultipartUpload::upload_id.asc())
+        .limit(max_uploads + 1)
         .get()
         .await
         .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}")))?;
+
+    let is_truncated = uploads.len() as u64 > max_uploads;
+    uploads.truncate(max_uploads as usize);
 
     let listed: Vec<ListedUpload<'_>> = uploads
         .iter()
@@ -1010,7 +1171,14 @@ async fn list_multipart_uploads(
 
     Ok(context.xml(
         StatusCode::OK,
-        xml::list_multipart_uploads_xml(bucket, &listed, max_uploads as i64, false, None),
+        xml::list_multipart_uploads_xml(
+            bucket,
+            &listed,
+            max_uploads as i64,
+            is_truncated,
+            key_marker,
+            upload_id_marker,
+        ),
     ))
 }
 
@@ -1081,5 +1249,129 @@ mod tests {
             encoding_type(&[("encoding-type".to_owned(), "base64".to_owned())]),
             None
         );
+    }
+
+    /// Builds one fetched row for the listing fold.
+    fn row(key: &str) -> ListingRow {
+        ListingRow {
+            key: key.to_owned(),
+            size_bytes: key.len() as i64,
+            etag: format!("etag-{key}"),
+            last_modified: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0)
+                .expect("the epoch is a valid timestamp"),
+            mime_type: "application/octet-stream".to_owned(),
+        }
+    }
+
+    /// `max-keys` counts entries, and a common prefix is one entry.
+    ///
+    /// Counting only objects meant a page whose keys ALL folded into prefixes reported
+    /// `IsTruncated=false`: a bucket of a hundred folders answered two of them and claimed
+    /// that was everything, so a client never saw the other ninety-eight.
+    #[test]
+    fn max_keys_counts_common_prefixes() {
+        let listing = fold_listing(vec![row("a/1"), row("a/2"), row("b/1")], "", Some("/"), None, 1);
+
+        assert_eq!(listing.prefixes, vec!["a/".to_owned()]);
+        assert!(listing.objects.is_empty());
+        assert!(
+            listing.is_truncated,
+            "keys it never reported must not be called complete"
+        );
+        // The second key of an already-counted group costs no entry, so the marker advances
+        // past it rather than pointing back at the group's first key.
+        assert_eq!(listing.next_marker.as_deref(), Some("a/2"));
+    }
+
+    /// A page that stops before the extra row is complete, and carries no token.
+    #[test]
+    fn a_page_that_ran_out_of_rows_is_complete() {
+        let listing = fold_listing(vec![row("a.txt"), row("b.txt")], "", None, None, 5);
+
+        assert_eq!(listing.objects.len(), 2);
+        assert!(!listing.is_truncated);
+        assert_eq!(listing.next_marker, None);
+    }
+
+    /// The extra row means "there may be more", not "here it is".
+    #[test]
+    fn the_extra_row_is_not_returned_and_marks_truncation() {
+        let listing = fold_listing(vec![row("a.txt"), row("b.txt"), row("c.txt")], "", None, None, 2);
+
+        assert_eq!(
+            listing.objects.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
+            vec!["a.txt", "b.txt"],
+            "a page never carries more entries than max-keys"
+        );
+        assert!(listing.is_truncated);
+        assert_eq!(listing.next_marker.as_deref(), Some("b.txt"));
+    }
+
+    /// Resuming inside a group does not re-report the prefix the previous page carried.
+    #[test]
+    fn resuming_inside_a_group_does_not_repeat_its_prefix() {
+        let listing = fold_listing(vec![row("dir/2"), row("dir/3")], "", Some("/"), Some("dir/1"), 10);
+
+        assert!(listing.prefixes.is_empty());
+        assert!(listing.objects.is_empty());
+        assert!(!listing.is_truncated);
+    }
+
+    /// A nested key folds into the prefix up to the first delimiter only.
+    #[test]
+    fn a_prefix_stops_at_the_first_delimiter() {
+        let listing = fold_listing(vec![row("a/b/c.txt")], "", Some("/"), None, 10);
+
+        assert_eq!(listing.prefixes, vec!["a/".to_owned()]);
+        assert!(listing.objects.is_empty());
+    }
+
+    /// A prefix filter is applied to the folded remainder, not to the whole key.
+    #[test]
+    fn a_prefix_filter_strips_itself_before_folding() {
+        let listing = fold_listing(vec![row("logs/2024/01.txt")], "logs/", Some("/"), None, 10);
+
+        assert_eq!(listing.prefixes, vec!["logs/2024/".to_owned()]);
+    }
+
+    /// `max-keys=0` asks for nothing and says so without a token it cannot honour.
+    #[test]
+    fn zero_max_keys_is_an_empty_complete_page() {
+        let listing = fold_listing(vec![row("a.txt")], "", None, None, 0);
+
+        assert!(listing.objects.is_empty());
+        assert!(!listing.is_truncated);
+        assert_eq!(listing.next_marker, None);
+    }
+
+    /// A body that does not hash to the signed value is refused, not stored.
+    ///
+    /// The signature proves who sent the headers; this is what proves the bytes are the ones
+    /// that were signed. It was never called, so a corrupted PUT was stored and answered 200.
+    #[test]
+    fn a_body_that_does_not_match_the_signed_hash_is_refused() {
+        use sha2::Digest;
+
+        let body = b"hello world";
+        let signed = || {
+            vec![(
+                "x-amz-content-sha256".to_owned(),
+                hex::encode(sha2::Sha256::digest(body)),
+            )]
+        };
+
+        assert!(verify_body(body, &signed(), "/b/k").is_ok());
+
+        let wrong = [("x-amz-content-sha256".to_owned(), "deadbeef".to_owned())];
+        let error = verify_body(body, &wrong, "/b/k").expect_err("a mismatch must be refused");
+        assert_eq!(error.code, "BadDigest");
+        assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+
+        // A presigned PUT signs UNSIGNED-PAYLOAD and claims no hash to compare.
+        let unsigned = [("x-amz-content-sha256".to_owned(), "UNSIGNED-PAYLOAD".to_owned())];
+        assert!(verify_body(body, &unsigned, "/b/k").is_ok());
+
+        // A request with no hash header at all is not this check's business.
+        assert!(verify_body(body, &[], "/b/k").is_ok());
     }
 }
