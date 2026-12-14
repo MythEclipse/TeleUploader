@@ -312,6 +312,54 @@ async fn delete_bucket(context: &S3Context, bucket: &str) -> Result<Response, S3
         return Err(S3Error::bucket_not_empty(bucket, format!("/{bucket}")));
     }
 
+    // THE BUCKET'S OWN ROWS GO FIRST.
+    //
+    // `files.bucket_id`, `multipart_uploads.bucket_id` and `multipart_parts.upload_id` all
+    // carry foreign keys into this bucket, so a bare `DELETE FROM buckets` failed with
+    // `update or delete on table "buckets" violates foreign key constraint
+    // files_bucket_id_fkey` — reported to the client as InternalError.
+    //
+    // The emptiness check above is on LIVE objects (`is_deleted = false`). A soft-deleted
+    // row still holds the foreign key, so a bucket that once held objects and had them all
+    // deleted could never be removed: exactly the case the probe hit, where delete_object
+    // succeeded and delete_bucket then failed.
+    //
+    // Deleting those rows is correct here rather than destructive: the objects were already
+    // deleted by the client, the bucket is being deleted, and the Telegram copies are
+    // unreferenced from this point on. The alternative — refusing — would leave a bucket that
+    // cannot be removed by any sequence of S3 calls.
+    // The query builder has no subquery support, so the upload ids are read first and the
+    // parts deleted by key. One round trip more, and it keeps the delete inside the same
+    // tenant's bucket.
+    let upload_ids: Vec<String> = MultipartUpload::query()
+        .filter(MultipartUpload::bucket_id.eq(found.id))
+        .get()
+        .await
+        .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}")))?
+        .into_iter()
+        .map(|upload| upload.upload_id)
+        .collect();
+
+    for upload_id in &upload_ids {
+        MultipartPart::query()
+            .filter(MultipartPart::upload_id.eq(upload_id))
+            .delete()
+            .await
+            .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}")))?;
+    }
+
+    MultipartUpload::query()
+        .filter(MultipartUpload::bucket_id.eq(found.id))
+        .delete()
+        .await
+        .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}")))?;
+
+    File::query()
+        .filter(File::bucket_id.eq(found.id))
+        .delete()
+        .await
+        .map_err(|e| S3Error::internal(e.to_string(), format!("/{bucket}")))?;
+
     Bucket::query()
         .filter(Bucket::id.eq(found.id))
         .filter(Bucket::organization_id.eq(context.organization_id))
