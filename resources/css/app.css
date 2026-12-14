@@ -10,7 +10,7 @@
 @import "@ui-sdk/core/web.css" layer(components);
 
 /* Dark mode is driven by the `.dark` class that `lib/theme.ts` and the
-   pre-paint script in index.html set, not by the media query. */
+   pre-paint script in `resources/views/app.html` set, not by the media query. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
