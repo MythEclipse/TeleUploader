@@ -10,7 +10,9 @@
 //! Telegram's `sendDocument` needs a known length up front, and a part's size decides
 //! whether it is compressed. The body is therefore read once and then split, rather than
 //! streamed straight through. The size ceiling is `MAX_REQUEST_BODY_BYTES` (2 GB by
-//! default), which is the same ceiling the TypeScript service enforced.
+//! default), which is the same ceiling the TypeScript service enforced. The split chunks are
+//! then uploaded at `UPLOAD_CONCURRENCY` in flight, because the round trip to Telegram is the
+//! cost and the parts do not depend on each other.
 //!
 //! ## Multipart is the path for anything large
 //!
@@ -21,6 +23,9 @@
 use laravel::http::{Response, StatusCode};
 use laravel::model::{create, update};
 use uuid::Uuid;
+
+use futures_util::TryStreamExt;
+use futures_util::stream::StreamExt;
 
 use crate::models::file::File;
 use crate::models::file_part::FilePart;
@@ -59,6 +64,10 @@ impl std::error::Error for ObjectError {}
 const S3_CHUNK_SIZE_BYTES: u64 = 19 * 1024 * 1024;
 /// Below this, compression is not attempted.
 const S3_COMPRESSION_MIN_BYTES: u64 = 4096;
+/// Uploads run with bounded concurrency: Telegram's `sendDocument` dominates a large PUT's
+/// latency, the parts are independent, and each in-flight part holds at most one chunk plus
+/// its gzip buffer. The bot pool's own semaphore bounds it again.
+const UPLOAD_CONCURRENCY: usize = 3;
 
 /// Stores an object's bytes, replacing any existing object at that key.
 ///
@@ -70,12 +79,12 @@ pub async fn write_object(
     organization_id: Uuid,
     bucket_id: Uuid,
     key: &str,
-    body: &[u8],
+    body: bytes::Bytes,
     content_type: &str,
 ) -> Result<File, ObjectError> {
     let _ = organization_id;
 
-    let etag = sha256_hex(body);
+    let etag = sha256_hex(&body);
 
     // Upload the bytes first. If Telegram fails, no row is written, so a failed upload
     // leaves the bucket exactly as it was.
@@ -150,11 +159,27 @@ struct UploadedChunk {
     etag: String,
 }
 
-/// Splits bytes into chunks and uploads each.
-async fn upload_chunks(pool: &BotPool, body: &[u8], key: &str) -> Result<Vec<UploadedChunk>, ObjectError> {
-    let mut chunks = Vec::new();
-    let mut part_number = 0i32;
+/// The part number and byte range of each chunk of a `len`-byte body.
+///
+/// The exact multiple case is the one worth pinning down: a body of two chunks must be two
+/// parts, not a third empty one, because the reader concatenates by part number and an empty
+/// trailing part would add a Telegram round trip per upload.
+fn chunk_plan(len: usize, chunk_size: usize) -> Vec<(i32, std::ops::Range<usize>)> {
+    if len == 0 || chunk_size == 0 {
+        return Vec::new();
+    }
 
+    (0..len.div_ceil(chunk_size))
+        .map(|index| {
+            let start = index * chunk_size;
+            let end = (start + chunk_size).min(len);
+            (index as i32 + 1, start..end)
+        })
+        .collect()
+}
+
+/// Splits bytes into chunks and uploads each.
+async fn upload_chunks(pool: &BotPool, body: bytes::Bytes, key: &str) -> Result<Vec<UploadedChunk>, ObjectError> {
     // An empty object still needs one stored document, so every object is uniform.
     if body.is_empty() {
         let forwarded = pool
@@ -174,27 +199,51 @@ async fn upload_chunks(pool: &BotPool, body: &[u8], key: &str) -> Result<Vec<Upl
         }]);
     }
 
-    for chunk in body.chunks(S3_CHUNK_SIZE_BYTES as usize) {
-        part_number += 1;
+    // Chunks are uploaded with bounded concurrency rather than head to tail. Telegram's
+    // sendDocument is the whole cost of a large PUT, and the parts are independent, so three
+    // in flight turn 27 sequential round trips into nine waves. Order is preserved by
+    // `buffered`, which yields results in input order, so `part_number` still matches the
+    // concatenation order the reader relies on.
+    // `Bytes` slices share the body's allocation, so a chunk is a pointer and a length
+    // rather than a copy. That is what makes an in-flight part cost nothing beyond its gzip
+    // buffer, and it also lets each task own its chunk: a `&[u8]` borrowed from the caller
+    // would make the combinator future fail the `Send` requirement the handler has.
+    let numbered: Vec<(i32, bytes::Bytes)> = chunk_plan(body.len(), S3_CHUNK_SIZE_BYTES as usize)
+        .into_iter()
+        .map(|(part_number, range)| (part_number, body.slice(range)))
+        .collect();
 
-        let compressed = maybe_compress_chunk(chunk, true, S3_COMPRESSION_MIN_BYTES);
+    let pool = pool.clone();
+    let key = key.to_owned();
 
-        let forwarded = pool
-            .forward_to_storage(FileChunk::Bytes(compressed.bytes.clone()), key, "document")
-            .await
-            .map_err(|e| ObjectError::Telegram(e.to_string()))?;
+    let chunks = futures_util::stream::iter(numbered)
+        .map(|(part_number, chunk)| {
+            let pool = pool.clone();
+            let key = key.clone();
+            async move {
+                let compressed = maybe_compress_chunk(&chunk, true, S3_COMPRESSION_MIN_BYTES);
+                let stored_size_bytes = compressed.bytes.len() as i64;
 
-        chunks.push(UploadedChunk {
-            part_number,
-            telegram_file_id: forwarded.telegram_file_id,
-            telegram_file_unique_id: forwarded.telegram_file_unique_id,
-            storage_message_id: forwarded.storage_message_id,
-            size_bytes: chunk.len() as i64,
-            stored_size_bytes: compressed.bytes.len() as i64,
-            compression_algorithm: compressed.algorithm.as_db_value(),
-            etag: sha256_hex(chunk),
-        });
-    }
+                let forwarded = pool
+                    .forward_to_storage(FileChunk::Bytes(compressed.bytes), key.as_str(), "document")
+                    .await
+                    .map_err(|e| ObjectError::Telegram(e.to_string()))?;
+
+                Ok(UploadedChunk {
+                    part_number,
+                    telegram_file_id: forwarded.telegram_file_id,
+                    telegram_file_unique_id: forwarded.telegram_file_unique_id,
+                    storage_message_id: forwarded.storage_message_id,
+                    size_bytes: chunk.len() as i64,
+                    stored_size_bytes,
+                    compression_algorithm: compressed.algorithm.as_db_value(),
+                    etag: sha256_hex(&chunk),
+                })
+            }
+        })
+        .buffered(UPLOAD_CONCURRENCY)
+        .try_collect::<Vec<_>>()
+        .await?;
 
     Ok(chunks)
 }
@@ -552,4 +601,21 @@ pub async fn serve_object(
     let _ = (bucket, key);
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_plan_covers_every_byte_exactly_once() {
+        assert_eq!(chunk_plan(0, 10), Vec::new());
+        assert_eq!(chunk_plan(10, 10), vec![(1, 0..10)]);
+        assert_eq!(chunk_plan(25, 10), vec![(1, 0..10), (2, 10..20), (3, 20..25)]);
+    }
+
+    #[test]
+    fn chunk_plan_does_not_append_an_empty_part_for_an_exact_multiple() {
+        assert_eq!(chunk_plan(20, 10), vec![(1, 0..10), (2, 10..20)]);
+    }
 }

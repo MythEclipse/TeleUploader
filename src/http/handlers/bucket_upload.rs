@@ -126,7 +126,7 @@ pub async fn upload(
         scope.organization_id,
         &params.bucket_name,
         &requested,
-        &body,
+        bytes::Bytes::from(body),
         &mime_type,
         caller.user_id.as_deref().and_then(|id| id.parse().ok()),
     )

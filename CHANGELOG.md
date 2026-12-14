@@ -52,6 +52,10 @@ history, and the release sections below are reconstructed from it.
 * **auth:** better-auth session resolution is one query, not two. The bridge from
   `auth_user.id` to the `users.id` UUID was a second round trip on every signed-in page
   render; it is now a `LEFT JOIN` in the same statement.
+* **upload:** a PUT's chunks are sent to Telegram with three in flight. They were sent one
+  at a time, so a 500 MB object waited on 27 round trips that do not depend on each other;
+  order is preserved, and the chunks are `Bytes` slices of the body, so an in-flight part
+  costs nothing beyond its gzip buffer.
 * **web:** responses are compressed. `tower-http`'s `CompressionLayer` is appended to the
   global middleware group, so the HTML, the stylesheet, the bundles and the S3 data plane all
   get it. Measured against production before this: no response carried a `content-encoding`

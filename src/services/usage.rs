@@ -539,7 +539,7 @@ pub async fn upload_object(
         organization_id,
         bucket.id,
         &key,
-        &body,
+        bytes::Bytes::from(body),
         content_type.as_deref().unwrap_or("application/octet-stream"),
     )
     .await
@@ -592,7 +592,7 @@ pub async fn upload_bytes_into_bucket(
     organization_id: Uuid,
     bucket_name: &str,
     key: &str,
-    body: &[u8],
+    body: bytes::Bytes,
     content_type: &str,
     uploader_user_id: Option<Uuid>,
 ) -> Result<Value, String> {

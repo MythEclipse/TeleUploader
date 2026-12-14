@@ -697,9 +697,14 @@ async fn put_object(
         return copy_object(context, found.id, key, source).await;
     }
 
-    let body = crate::http::body::read_body(request).await.map_err(|e| {
+    let body = bytes::Bytes::from(crate::http::body::read_body(request).await.map_err(|e| {
         S3Error::invalid_argument(format!("cannot read the request body: {e}"), format!("/{bucket}/{key}"))
-    })?;
+    })?);
+
+    // A clone shares the buffer rather than copying it, so this keeps the fallback cheap:
+    // the body moves into `write_object`, and the hash is only computed if that row somehow
+    // has none.
+    let etag_source = body.clone();
 
     let content_type = header(headers, "content-type")
         .unwrap_or("application/octet-stream")
@@ -710,7 +715,7 @@ async fn put_object(
         context.organization_id,
         found.id,
         key,
-        &body,
+        body,
         &content_type,
     )
     .await
@@ -719,7 +724,7 @@ async fn put_object(
     let etag = file
         .file_hash
         .clone()
-        .unwrap_or_else(|| crate::support::crypto::sha256_hex(&body));
+        .unwrap_or_else(|| crate::support::crypto::sha256_hex(&etag_source));
 
     let mut response = Response::new((StatusCode::OK, ""));
     for (name, value) in s3_headers::base_headers(&context.request_id) {
