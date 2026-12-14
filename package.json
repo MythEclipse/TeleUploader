@@ -1,6 +1,6 @@
 {
     "name": "teleuploader",
-    "version": "2.4.4",
+    "version": "2.4.5",
     "private": true,
     "type": "module",
     "description": "TeleUploader — an S3-compatible object store backed by Telegram. One Rust crate at the repository root, with its Inertia pages built by Vite from resources/js.",
