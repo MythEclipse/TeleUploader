@@ -78,6 +78,12 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **listing:** a prefix is matched literally. `_` and `%` in an S3 `prefix` or a folder
+  path were passed to `LIKE` as wildcards, so `list-objects` with `prefix=2024_` also
+  returned `2024X…`, and the dashboard's move treated `_` as "any character" — copying and
+  deleting objects the caller never named. All three sites share `support::sql::escape_like`,
+  and the move now skips a row whose key does not start with the source prefix instead of
+  slicing it at a fixed offset.
 * **rate-limit:** key the client bucket on the peer address when `TRUST_PROXY` is off. It
   returned the constant `127.0.0.1`, so every client shared one counter and a single busy
   visitor could exhaust the limit for everyone. A forwarded header is still only trusted when
