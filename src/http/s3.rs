@@ -159,6 +159,11 @@ async fn resolve_access_key(config: &TeleUploaderConfig, access_key: &str) -> Op
     Some((secret, organization_id))
 }
 
+/// The bootstrap organization, exposed for the dashboard's auth-disabled path.
+pub async fn bootstrap_organization_for(_config: &TeleUploaderConfig) -> Option<Uuid> {
+    bootstrap_organization_id().await
+}
+
 /// The bootstrap organization every environment-key request belongs to.
 async fn bootstrap_organization_id() -> Option<Uuid> {
     laravel::db::query!("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
