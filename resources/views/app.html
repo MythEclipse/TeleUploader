@@ -9,20 +9,25 @@
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
         {{ inertia_head }}
 
-        {{--
+        {#
             Resolve the theme before first paint.
 
             This has to be inline in the document, not in the bundle: the bundle is a
             module, so it runs after the stylesheet has been applied and the first frame
             has already painted. Without this, a visitor whose stored theme is `dark` got a
             white flash on every navigation — measured on production, `localStorage.theme`
-            was `"dark"` while the document rendered light, because `startTheme()` was
+            was "dark" while the document rendered light, because `startTheme()` was
             exported but never called and there was no pre-paint step at all.
 
             It is deliberately tiny and dependency-free. `theme.ts` owns the same key and
             the same rule; changing one without the other is what breaks the handoff, so
             both carry this comment.
-        --}}
+
+            The engine is minijinja, not Blade: a comment opens with a hash and a brace and
+            closes the other way round, and Blade's double-brace comment syntax is read as an
+            unclosed variable block. `tests/root_view.rs` parses this file so that mistake
+            cannot ship again.
+        #}
         <script>
             (function () {
                 try {
