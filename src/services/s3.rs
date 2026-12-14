@@ -519,7 +519,7 @@ async fn list_rows(
     let mut query = File::query()
         .filter(File::bucket_id.eq(bucket_id))
         .filter(File::is_deleted.eq(false))
-        .filter(File::s3_key.like(format!("{prefix}%")));
+        .filter(File::s3_key.like(format!("{}%", crate::support::sql::escape_like(prefix))));
 
     if let Some(after) = after.filter(|a| !a.is_empty()) {
         query = query.filter(File::s3_key.gt(after));

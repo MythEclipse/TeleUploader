@@ -9,6 +9,7 @@ pub mod paths;
 pub mod range;
 pub mod s3_signing;
 pub mod slug;
+pub mod sql;
 pub mod stateless_link;
 pub mod time;
 pub mod validation;

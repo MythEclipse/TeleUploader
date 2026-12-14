@@ -181,24 +181,6 @@ pub async fn bucket_usage(organization_id: Uuid, bucket_name: &str) -> Result<Va
     }))
 }
 
-/// Escapes the wildcards in a user-supplied search term so it is matched literally.
-///
-/// Without this, typing `%` into the search box matches every object in the tenant, and `_`
-/// matches any single character — surprising at best, and a cheap way to make the query scan
-/// the whole table.
-fn like_escape(needle: &str) -> String {
-    let mut escaped = String::with_capacity(needle.len() + 2);
-    escaped.push('%');
-    for character in needle.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped.push('%');
-    escaped
-}
-
 /// Cross-bucket object search.
 ///
 /// The query is matched against the key and the file name, case-insensitively. It is scoped
@@ -210,7 +192,7 @@ pub async fn search_objects(organization_id: Uuid, query: &str) -> Result<Vec<Va
         return Ok(Vec::new());
     }
 
-    let pattern = like_escape(&query.trim().to_lowercase());
+    let pattern = format!("%{}%", crate::support::sql::escape_like(&query.trim().to_lowercase()));
 
     let rows = laravel::db::query!(
         "SELECT b.name AS bucket, f.s3_key, f.file_name, f.size_bytes, f.mime_type
@@ -449,7 +431,7 @@ pub async fn list_objects(
     let objects = File::query()
         .filter(File::bucket_id.eq(bucket.id))
         .filter(File::is_deleted.eq(false))
-        .filter(File::s3_key.like(format!("{prefix}%")))
+        .filter(File::s3_key.like(format!("{}%", crate::support::sql::escape_like(prefix))))
         .order_by(File::s3_key.asc())
         .limit(1000)
         .get()
@@ -679,7 +661,7 @@ pub async fn move_object(organization_id: Uuid, bucket_name: &str, body: &[u8]) 
     let objects = File::query()
         .filter(File::bucket_id.eq(bucket.id))
         .filter(File::is_deleted.eq(false))
-        .filter(File::s3_key.like(format!("{from}%")))
+        .filter(File::s3_key.like(format!("{}%", crate::support::sql::escape_like(from))))
         .get()
         .await
         .map_err(|e| e.to_string())?;
@@ -693,7 +675,14 @@ pub async fn move_object(organization_id: Uuid, bucket_name: &str, body: &[u8]) 
             continue;
         };
 
-        let destination = format!("{to}{}", &key[from.len()..]);
+        // `strip_prefix` rather than slicing by length: the pattern is escaped, but a row
+        // whose key does not actually start with `from` must be skipped, not sliced into a
+        // destination built from the wrong bytes.
+        let Some(remainder) = key.strip_prefix(from) else {
+            continue;
+        };
+
+        let destination = format!("{to}{remainder}");
         crate::services::object::copy_object(bucket.id, &destination, &object)
             .await
             .map_err(|e| e.to_string())?;
@@ -868,9 +857,8 @@ mod tests {
     #[test]
     fn search_wildcards_are_escaped() {
         // A literal `%` or `_` must be matched as itself, not as a LIKE wildcard: otherwise a
-        // search for `%` returns every object in the tenant.
-        assert_eq!(like_escape("report"), "%report%");
-        assert_eq!(like_escape("50%_off"), "%50\\%\\_off%");
-        assert_eq!(like_escape("back\\slash"), "%back\\\\slash%");
+        // search for `%` returns every object in the tenant. The escaping itself is checked
+        // in `support::sql`; this pins the pattern the search builds around it.
+        assert_eq!(format!("%{}%", crate::support::sql::escape_like("50%")), "%50\\%%");
     }
 }
