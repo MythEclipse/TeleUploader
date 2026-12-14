@@ -1,6 +1,6 @@
 [package]
 name = "teleuploader"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2024"
 rust-version = "1.99"
 description = "TeleUploader — S3-compatible file storage backed by Telegram"
