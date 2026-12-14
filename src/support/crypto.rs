@@ -56,6 +56,13 @@ pub fn sha256_hex(payload: &[u8]) -> String {
     hex::encode(Sha256::digest(payload))
 }
 
+/// The SHA-256 of a byte slice, as raw bytes.
+///
+/// The PKCE challenge is the base64url of these bytes, not of their hex form.
+pub fn sha256_bytes(payload: &[u8]) -> Vec<u8> {
+    Sha256::digest(payload).to_vec()
+}
+
 /// The SHA-1 of a byte slice, lowercase hex.
 ///
 /// S3 needs SHA-1 for `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD` chunk

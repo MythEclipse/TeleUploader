@@ -12,3 +12,4 @@ pub mod stateless_link;
 pub mod time;
 pub mod validation;
 pub mod xml;
+pub mod zip;
