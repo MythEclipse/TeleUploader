@@ -13,7 +13,7 @@
 //! headless deployment: the API and the S3 surface still work.
 
 use laravel::http::{Request, Response, StatusCode};
-use laravel::prelude::*;
+use laravel::prelude::Inject;
 use laravel::routing::Params;
 use serde::Deserialize;
 
@@ -25,8 +25,27 @@ pub struct AssetRoute {
 
 use crate::config::TeleUploaderConfig;
 
-/// `GET /` — the dashboard entry point.
-pub async fn index(config: Inject<TeleUploaderConfig>) -> Response {
+/// `GET /` — the dashboard entry point, unless the request is a signed S3 call.
+///
+/// ## Why this check exists
+///
+/// S3's service-level ListBuckets is `GET /`, which collides with the dashboard's own entry
+/// point. A signed `GET /` was answered with the SPA's HTML: boto3's `list_buckets` parsed
+/// that as a 500, and the S3 surface appeared broken while every other operation worked.
+///
+/// The original TypeScript service resolved this by dispatching on the signature before
+/// touching the SPA. The same rule applies here: a request carrying `Authorization:
+/// AWS4-HMAC-SHA256`, or an `X-Amz-Signature` query parameter, is an S3 request and goes to
+/// the S3 handler. Everything else is the dashboard.
+pub async fn index(
+    config: Inject<TeleUploaderConfig>,
+    pool: Inject<crate::services::telegram::BotPool>,
+    request: Request,
+) -> Response {
+    if crate::http::s3::carries_s3_signature(&request) {
+        return crate::http::s3::handle_s3(config, pool, request, None).await;
+    }
+
     serve_index(&config).await
 }
 
@@ -63,7 +82,19 @@ pub async fn asset(config: Inject<TeleUploaderConfig>, params: Params<AssetRoute
 }
 
 /// The SPA's history fallback, for a client route.
-pub async fn fallback(config: Inject<TeleUploaderConfig>, _request: Request) -> Response {
+///
+/// A signed request that reached here is an S3 call for a path the S3 route did not claim —
+/// a bucket-level or object-level request on a path the router matched as a client route. It
+/// goes to the S3 handler for the same reason `/` does.
+pub async fn fallback(
+    config: Inject<TeleUploaderConfig>,
+    pool: Inject<crate::services::telegram::BotPool>,
+    request: Request,
+) -> Response {
+    if crate::http::s3::carries_s3_signature(&request) {
+        return crate::http::s3::handle_s3(config, pool, request, None).await;
+    }
+
     serve_index(&config).await
 }
 

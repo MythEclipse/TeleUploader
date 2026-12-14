@@ -209,6 +209,28 @@ fn access_key_of(headers: &[(String, String)], query: &[(String, String)]) -> Op
     rest[..end].trim().split('/').next().map(str::to_owned)
 }
 
+/// Whether a request carries an S3 signature, in either form.
+///
+/// This is what lets the SPA's `/` route and history fallback hand a signed request to the
+/// S3 handler instead of answering it with HTML: S3's service-level ListBuckets is `GET /`,
+/// which collides with the dashboard's own entry point.
+pub fn carries_s3_signature(request: &Request) -> bool {
+    let header = request
+        .headers()
+        .iter()
+        .find(|(name, _)| name.as_str().eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, value)| value.to_str().ok());
+
+    if header.is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256")) {
+        return true;
+    }
+
+    request
+        .uri()
+        .query()
+        .is_some_and(|query| query.contains("X-Amz-Signature="))
+}
+
 /// The catch-all S3 handler.
 ///
 /// `config` and `pool` arrive as `Inject` extractors, which is how the framework resolves a
