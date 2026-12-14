@@ -206,7 +206,8 @@ pub async fn bucket(
 /// which would confirm that another tenant's organization exists.
 ///
 /// Returns the organization id and the organization's own summary — the slug and display
-/// name — so the page can render a heading without a second query.
+/// name — so the page can render a heading without a second query. The membership lookup
+/// already joined `organizations`, so both come from the row it returned.
 async fn resolve_tenant(
     config: &TeleUploaderConfig,
     request: &Request,
@@ -225,18 +226,12 @@ async fn resolve_tenant(
             _ => laravel::Error::msg(error.message),
         })?;
 
-    let organization = crate::services::usage::organizations_for_user(
-        caller
-            .user_id
-            .as_deref()
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(|| laravel::abort(StatusCode::NOT_FOUND))?,
-    )
-    .await
-    .map_err(laravel::Error::msg)?
-    .into_iter()
-    .find(|organization| organization.get("slug").and_then(|v| v.as_str()) == Some(slug))
-    .unwrap_or_else(|| json!({ "slug": slug }));
+    let organization = json!({
+        "id": scope.organization_id.to_string(),
+        "name": scope.name,
+        "slug": slug,
+        "role": scope.role,
+    });
 
     Ok(Some((scope.organization_id, organization)))
 }

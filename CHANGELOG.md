@@ -56,6 +56,10 @@ history, and the release sections below are reconstructed from it.
   at a time, so a 500 MB object waited on 27 round trips that do not depend on each other;
   order is preserved, and the chunks are `Bytes` slices of the body, so an in-flight part
   costs nothing beyond its gzip buffer.
+* **auth:** each dashboard tenant lookup now returns the organization name with its
+  membership row. `resolve_tenant` previously called `organizations_for_user` after proving
+  membership just to recover the name, adding a full membership-list query on every dashboard
+  and bucket page render.
 * **web:** responses are compressed. `tower-http`'s `CompressionLayer` is appended to the
   global middleware group, so the HTML, the stylesheet, the bundles and the S3 data plane all
   get it. Measured against production before this: no response carried a `content-encoding`

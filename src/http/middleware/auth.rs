@@ -308,6 +308,9 @@ pub async fn get_authenticated_caller(config: &TeleUploaderConfig, request: &Req
 #[derive(Debug, Clone)]
 pub struct TenantScope {
     pub organization_id: uuid::Uuid,
+    /// The display name, selected with the membership. A page heading needs it, and asking
+    /// for it in a second query was one round trip per page render.
+    pub name: String,
     pub role: String,
 }
 
@@ -327,9 +330,9 @@ impl TenantScope {
 ///
 /// Used by the shared-token path, which has no user row and therefore no membership. The
 /// row is found by slug; the migration that introduced organizations created it.
-async fn bootstrap_organization_id() -> Result<uuid::Uuid, TenantAccessError> {
-    db::query!("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
-        .scalar::<uuid::Uuid>()
+async fn bootstrap_organization() -> Result<(uuid::Uuid, String), TenantAccessError> {
+    let row = db::query!("SELECT id, name FROM organizations WHERE slug = 'default' LIMIT 1")
+        .select_one()
         .await
         .ok()
         .flatten()
@@ -337,7 +340,16 @@ async fn bootstrap_organization_id() -> Result<uuid::Uuid, TenantAccessError> {
             TenantAccessError::unavailable(
                 "The bootstrap organization is missing. Run the migrations, or sign in to provision one.",
             )
-        })
+        })?;
+
+    let id: uuid::Uuid = row
+        .try_get("id")
+        .map_err(|_| TenantAccessError::unavailable("The bootstrap organization has no id."))?;
+    let name: String = row
+        .try_get("name")
+        .map_err(|_| TenantAccessError::unavailable("The bootstrap organization has no name."))?;
+
+    Ok((id, name))
 }
 
 /// Resolves which organization a caller may operate on — the tenant boundary.
@@ -357,9 +369,10 @@ pub async fn resolve_caller_organization(
     let Some(user_id) = caller.user_id.as_deref() else {
         // Shared admin token: single-tenant behaviour. This is the only path that does not
         // consult `members`.
-        let organization_id = bootstrap_organization_id().await?;
+        let (organization_id, name) = bootstrap_organization().await?;
         return Ok(TenantScope {
             organization_id,
+            name,
             role: "owner".to_owned(),
         });
     };
@@ -373,7 +386,7 @@ pub async fn resolve_caller_organization(
         // member of is indistinguishable from a nonexistent one, which stops the endpoint
         // from confirming that another tenant's organization exists.
         let row = db::query!(
-            "SELECT o.id, m.role
+            "SELECT o.id, o.name, m.role
              FROM organizations o
              JOIN members m ON m.organization_id = o.id
              WHERE o.slug = {slug} AND m.user_id = {user_id}
@@ -392,15 +405,22 @@ pub async fn resolve_caller_organization(
         let organization_id: uuid::Uuid = row
             .try_get("id")
             .map_err(|_| TenantAccessError::unavailable("The organization lookup returned no id."))?;
+        let name: String = row
+            .try_get("name")
+            .map_err(|_| TenantAccessError::unavailable("The organization lookup returned no name."))?;
         let role: String = row.try_get("role").unwrap_or_else(|_| "member".to_owned());
 
-        return Ok(TenantScope { organization_id, role });
+        return Ok(TenantScope {
+            organization_id,
+            name,
+            role,
+        });
     }
 
     // No slug: the caller's personal workspace, which every user has after sign-in. This
     // keeps `/api/v1/buckets` working without the client having to know a slug first.
     let rows = db::query!(
-        "SELECT o.id, m.role
+        "SELECT o.id, o.name, m.role
          FROM members m
          JOIN organizations o ON o.id = m.organization_id
          WHERE m.user_id = {user_id}
@@ -420,9 +440,16 @@ pub async fn resolve_caller_organization(
     let organization_id: uuid::Uuid = row
         .try_get("id")
         .map_err(|_| TenantAccessError::unavailable("The organization lookup returned no id."))?;
+    let name: String = row
+        .try_get("name")
+        .map_err(|_| TenantAccessError::unavailable("The organization lookup returned no name."))?;
     let role: String = row.try_get("role").unwrap_or_else(|_| "member".to_owned());
 
-    Ok(TenantScope { organization_id, role })
+    Ok(TenantScope {
+        organization_id,
+        name,
+        role,
+    })
 }
 
 /// Rejects an unauthenticated request to a protected route.
