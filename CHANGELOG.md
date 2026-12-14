@@ -1,3 +1,53 @@
+# Changelog
+
+Entries from v1.13.0 to v2.0.14 were not written when they happened: the release workflow
+stopped invoking semantic-release at that point, so this file froze at v1.12.19 while the
+project moved through 35 tags. From here the file is maintained by hand, from the commit
+history, and the release sections below are reconstructed from it.
+
+## [Unreleased]
+
+### Added
+
+* **rust:** a complete port of the backend to `laravel-rust` 0.3 — configuration sections,
+  route groups, models, services and support modules in the Laravel-for-Rust layout rather
+  than the TypeScript project's domain/application/infrastructure layers. Covers the S3
+  surface (SigV4, buckets, objects, multipart), Telegram storage with the bot pool, Google
+  OAuth, server-side sessions, the `/api/v1` dashboard API and the stateless download links.
+* **rust:** the 75 vitest suites are ported as 127 Rust integration tests.
+
+### Changed
+
+* **BREAKING:** the pnpm/moon monorepo is gone. The repository is one crate at the root
+  (`teleuploader`) plus an independent `web/` npm package, so there is one lockfile per
+  language and no workspace tool to run.
+* **web:** the dashboard speaks `/api/v1` over plain `fetch`. oRPC is removed rather than
+  ported — the Rust backend exposes one HTTP surface, and a single client did not justify a
+  second transport.
+
+### Fixed
+
+* **s3:** a signed `GET /` is handed to the S3 handler instead of the dashboard. ListBuckets
+  and the SPA entry point share that path, and the SPA route won, so `list_buckets` parsed
+  HTML and reported a 500 while every other operation worked.
+* **s3:** the S3 surface runs in its own middleware-free route group. `PreventRequestForgery`
+  in the `web` group rejected every non-GET request without a CSRF token, so all writes were
+  answered with the framework's 403 page while reads worked.
+* **s3:** `UploadPart` above 2 MB no longer returns 413. The framework's default body limit
+  was rejecting the first multipart part before the handler saw it.
+* **s3:** `DeleteBucket` no longer fails with a foreign-key violation. A soft-deleted object
+  still held the key while the emptiness check counted live objects only, so a bucket that had
+  its objects deleted could never be removed.
+* **s3:** the handlers resolve the container's services through `Inject` instead of
+  `request.extension()`, which nothing ever populated — the S3 and `/api/v1` surfaces both
+  answered "configuration is unavailable" on a healthy server.
+* **session:** framework sessions are kept in memory and the app key derives from the
+  resolved stateless-link secret, so a deployment without `APP_KEY` or
+  `STATELESS_LINK_SECRET` serves requests instead of failing every one of them.
+* **deploy:** the release proves what is running. A missing listening socket and a version
+  that does not match `Cargo.toml` are hard failures, not warnings — three consecutive deploys
+  reported success while production kept serving the previous Node service.
+
 ## [1.12.19](https://github.com/MythEclipse/TeleUploader/compare/v1.12.18...v1.12.19) (2026-11-17)
 
 
