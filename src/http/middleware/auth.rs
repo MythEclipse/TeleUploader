@@ -205,9 +205,10 @@ async fn resolve_better_auth_session(config: &TeleUploaderConfig, request: &Requ
     let raw_token = token.rsplit_once('.').map(|(head, _)| head).unwrap_or(token);
 
     let row = db::query!(
-        "SELECT s.user_id, s.expires_at, u.email, u.name
+        "SELECT au.id AS auth_id, au.email, au.name, u.id AS bridged_id
          FROM auth_session s
-         JOIN auth_user u ON u.id = s.user_id
+         JOIN auth_user au ON au.id = s.user_id
+         LEFT JOIN users u ON u.email = au.email
          WHERE s.token = {raw_token}
            AND s.expires_at > (now() AT TIME ZONE 'UTC')
          LIMIT 1"
@@ -216,32 +217,23 @@ async fn resolve_better_auth_session(config: &TeleUploaderConfig, request: &Requ
     .await
     .ok()??;
 
-    let better_auth_user_id: String = row.try_get("user_id").ok()?;
-    let email: String = row.try_get("email").ok()?;
-    let name: String = row.try_get("name").ok().unwrap_or_default();
-
     // better-auth's `auth_user.id` is TEXT while every consumer of `caller.user_id` treats
     // it as a `users.id` UUID: it becomes a membership lookup and an `uploader_user_id`.
-    // Resolving the bridged row keeps the two id spaces from being conflated.
-    let bridged = db::query!(
-        "SELECT u.id FROM users u
-         JOIN auth_user au ON au.email = u.email
-         WHERE au.id = {better_auth_user_id}
-         LIMIT 1"
-    )
-    .scalar::<uuid::Uuid>()
-    .await
-    .ok()
-    .flatten();
+    // Resolving the bridged row keeps the two id spaces from being conflated. It is a
+    // `LEFT JOIN` in the query above rather than a second round trip: this runs on every
+    // page render, and a bridged account is the common case, not an edge one.
+    let better_auth_user_id: String = row.try_get("auth_id").ok()?;
+    let email: String = row.try_get("email").ok()?;
+    let name: String = row.try_get("name").ok().unwrap_or_default();
+    let bridged: Option<uuid::Uuid> = row.try_get("bridged_id").ok();
 
     let _ = config;
 
     Some(AuthenticatedCaller {
-        user_id: Some(
-            bridged
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| better_auth_user_id.clone()),
-        ),
+        user_id: Some(match bridged {
+            Some(id) => id.to_string(),
+            None => better_auth_user_id,
+        }),
         email: Some(email),
         name: Some(name),
         is_shared_admin_token: false,
