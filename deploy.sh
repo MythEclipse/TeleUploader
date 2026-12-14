@@ -291,6 +291,15 @@ as_root() {
 }
 
 PREV="${DIST_DIR}.previous"
+# The launcher lives beside dist/, not inside it, so it needs its own backup: restore()
+# iterates $PREV (a copy of DIST_DIR) and would otherwise never see it.
+APP_ROOT="$(dirname "$DIST_DIR")"
+PREV_LAUNCHER="$(dirname "$DIST_DIR")/bin/teleuploader.previous"
+if [ -f "$APP_ROOT/bin/teleuploader" ]; then
+  as_root rm -f "$PREV_LAUNCHER"
+  as_root cp -a "$APP_ROOT/bin/teleuploader" "$PREV_LAUNCHER"
+  say "backed up the launcher to $PREV_LAUNCHER"
+fi
 if [ -d "$DIST_DIR" ]; then
   rm -rf "$PREV"
   as_root cp -a "$DIST_DIR" "$PREV"
@@ -356,6 +365,21 @@ restore() {
     as_root rm -rf "$DIST_DIR/web"
     say "removed web/ (previous release shipped no SPA directory)"
   fi
+  # The launcher lives OUTSIDE $DIST_DIR ($APP_ROOT/bin/teleuploader), so the generic loop
+  # above never sees it — that loop iterates $PREV, which is a copy of $DIST_DIR. Without
+  # this branch a rollback would restore the old binary but leave the NEW launcher in
+  # place, and the unit would exec a launcher written for a release that was just undone.
+  if [ -f "$PREV_LAUNCHER" ]; then
+    as_root cp -a "$PREV_LAUNCHER" "$APP_ROOT/bin/teleuploader.restore" \
+      && as_root mv -f "$APP_ROOT/bin/teleuploader.restore" "$APP_ROOT/bin/teleuploader"
+    say "restored previous bin/teleuploader launcher"
+  else
+    # No previous launcher: this was the first deploy to write one. Removing the new one
+    # would leave the unit with no ExecStart target at all, so it is kept — and that is
+    # safe, because a launcher only ever execs the binary restore() just put back.
+    say "no previous launcher to restore (first launcher deploy)"
+  fi
+
   as_root systemctl restart "$UNIT" || true
 }
 
@@ -432,8 +456,12 @@ say "installed teleuploader"
 # WEB_DIST_PATH is set HERE rather than exported by this script: bws-exec builds the child
 # environment from the secret store and never sees a variable this shell exported, so an
 # export is not how a variable reaches the process.
-as_root mkdir -p "$DIST_DIR/bin"
-cat > "/tmp/${APP_NAME}-launcher" <<LAUNCHER
+# The launcher lives at $APP_ROOT/bin/teleuploader, where APP_ROOT is DIST_DIR's parent —
+# the unit execs /opt/teleuploader/bin/teleuploader and DIST_DIR is /opt/teleuploader/dist.
+# Putting it inside DIST_DIR would place it at dist/bin/teleuploader, which the unit never
+# execs, and the service would keep running whatever was there before.
+as_root mkdir -p "$APP_ROOT/bin"
+cat > "/tmp/teleuploader-launcher" <<LAUNCHER
 #!/bin/sh
 # TeleUploader launcher — written by deploy.sh on every release. Do not edit by hand:
 # the next deploy overwrites it.
@@ -445,10 +473,10 @@ set -eu
 export WEB_DIST_PATH="\${WEB_DIST_PATH:-$DIST_DIR/web}"
 exec "$DIST_DIR/teleuploader" "\$@"
 LAUNCHER
-as_root cp "/tmp/${APP_NAME}-launcher" "$DIST_DIR/bin/teleuploader.new"
-as_root chmod +x "$DIST_DIR/bin/teleuploader.new"
-as_root mv -f "$DIST_DIR/bin/teleuploader.new" "$DIST_DIR/bin/teleuploader"
-rm -f "/tmp/${APP_NAME}-launcher"
+as_root cp "/tmp/teleuploader-launcher" "$APP_ROOT/bin/teleuploader.new"
+as_root chmod +x "$APP_ROOT/bin/teleuploader.new"
+as_root mv -f "$APP_ROOT/bin/teleuploader.new" "$APP_ROOT/bin/teleuploader"
+rm -f "/tmp/teleuploader-launcher"
 say "installed bin/teleuploader launcher (execs the Rust binary, sets WEB_DIST_PATH)"
 
 # The migration SQL is swapped in as a whole directory for the same reason: a half-copied
@@ -563,8 +591,8 @@ as_root bws-exec "$MIGRATION_APP" -- "$DIST_DIR/teleuploader" migrate --sql-dir 
 # into one clear error at the right step.
 exec_start="$(as_root systemctl show -p ExecStart --value "$UNIT")"
 case "$exec_start" in
-  *"$DIST_DIR/bin/teleuploader"*) say "unit execs $DIST_DIR/bin/teleuploader" ;;
-  *) boom "the unit's ExecStart does not name $DIST_DIR/bin/teleuploader, so this deploy's binary would never run. ExecStart is: $exec_start" ;;
+  *"$APP_ROOT/bin/teleuploader"*) say "unit execs $APP_ROOT/bin/teleuploader" ;;
+  *) boom "the unit's ExecStart does not name $APP_ROOT/bin/teleuploader, so this deploy's binary would never run. ExecStart is: $exec_start" ;;
 esac
 
 say "restarting $UNIT"
@@ -636,20 +664,20 @@ if [ -n "$port" ]; then
       say "unit environment carries WEB_DIST_PATH (matches this release)"
     else
       say "unit environment does NOT carry WEB_DIST_PATH=${WEB_DIST_PATH}"
-      boom "the running unit has no WEB_DIST_PATH=${WEB_DIST_PATH}, so the dashboard would 404 at / after a SUCCESSFUL deploy. The launcher in bin/teleuploader is what sets it; check that the unit execs $DIST_DIR/bin/teleuploader and that this deploy wrote the launcher."
+      boom "the running unit has no WEB_DIST_PATH=${WEB_DIST_PATH}, so the dashboard would 404 at / after a SUCCESSFUL deploy. The launcher in bin/teleuploader is what sets it; check that the unit execs $APP_ROOT/bin/teleuploader and that this deploy wrote the launcher."
     fi
 
     # -w writes the status and content-type AFTER the body, so both are captured
     # in one request. Status alone is not enough: the S3 catch-all answers 200 for
     # some paths, and what proves the DASHBOARD answered is the HTML content-type.
     root_meta="$(curl -fsS -m 5 --retry 15 --retry-delay 2 --retry-connrefused --retry-all-errors \
-      -o /tmp/${APP_NAME}-root-probe.body -w '%{http_code} %{content_type}' "$root_url")" \
+      -o /tmp/teleuploader-root-probe.body -w '%{http_code} %{content_type}' "$root_url")" \
       || boom "site root probe failed: $root_url did not answer 200"
     case "$root_meta" in
       200*text/html*) say "site root: $root_meta" ;;
       *) boom "site root probe got '$root_meta', expected 200 with text/html — the SPA is installed but WEB_DIST_PATH is not reaching the unit" ;;
     esac
-    rm -f /tmp/${APP_NAME}-root-probe.body
+    rm -f /tmp/teleuploader-root-probe.body
   else
     say "site root probe skipped — no web/ in this release (backend-only)"
   fi
