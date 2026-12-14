@@ -82,15 +82,24 @@ jobs:
             exit 1
           fi
 
-          # The workspace manifests must agree with the root. They are bumped
-          # together precisely so a stale one cannot ship a wrong version.
-          for manifest in apps/api/package.json apps/web/package.json; do
-            other=$(node -p "require('./$manifest').version")
-            if [[ "$other" != "$version" ]]; then
-              echo "::error::$manifest is on $other but the release is $version"
-              exit 1
-            fi
-          done
+          # The dashboard's manifest must agree with the root, and Cargo.toml with both.
+          # They are bumped together precisely so a stale one cannot ship a wrong version.
+          #
+          # apps/api is gone: the backend is a Rust crate, so Cargo.toml is the manifest
+          # that matters — env!(CARGO_PKG_VERSION) is what /health reports, and an image
+          # tagged vX.Y.Z around a binary that says something else is the exact drift this
+          # check exists to stop.
+          other=$(node -p "require('./web/package.json').version")
+          if [[ "$other" != "$version" ]]; then
+            echo "::error::web/package.json is on $other but the release is $version"
+            exit 1
+          fi
+
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$cargo_version" != "$version" ]]; then
+            echo "::error::Cargo.toml is on $cargo_version but the release is $version"
+            exit 1
+          fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Releasing v$version from $RELEASE_TAG"

@@ -1,109 +1,101 @@
 # This project does NOT deploy with Docker.
 #
-# Production is a pnpm build shipped to the VPS as a plain systemd service:
+# Production is a Rust release binary shipped to the VPS as a plain systemd service:
 #
 #     ExecStart=/usr/local/bin/bws-exec teleuploader /opt/teleuploader/bin/teleuploader
-#       -> cd /var/lib/teleuploader
-#       -> exec /usr/bin/node /opt/teleuploader/dist/index.js
+#       -> exec /opt/teleuploader/dist/teleuploader
 #
-# The path is `./deploy.sh` (invoked as `--no-build` from deploy.yml), not this
-# file. There is no container, no registry and no compose stack anywhere in the
-# production path — `docker-compose.yml` next door is retained for reference only.
+# The path is `./deploy.sh` (invoked as `--no-build` from deploy.yml), not this file.
+# There is no container, no registry and no compose stack in the production path.
 #
 # WHY THIS FILE EXISTS AT ALL
 #
-# It is a faithful Node/pnpm translation of a Dockerfile that described a Bun
-# runtime this project no longer has (`oven/bun` images, `bun install`,
-# `bun run build`, `CMD ["bun", …]`). It was kept solely so the container build is
-# a working fallback if systemd is ever abandoned — and a stale image tag that
-# fails at `docker build` time is not a fallback, it is a trap.
+# It is a working container build kept as a fallback if systemd is ever abandoned. A
+# fallback that fails at `docker build` is not a fallback, it is a trap — so it is kept
+# correct rather than deleted or left stale.
 #
-# WHAT CHANGED, AND WHY EACH PIECE IS REQUIRED
+# IF YOU RE-ACTIVATE THIS, three things the systemd deploy does that a bare container
+# does not, and which are why a container was never the production path:
 #
-#   base image   oven/bun:*            -> node:24-alpine (the unit runs /usr/bin/node)
-#   install      bun install           -> corepack enable && pnpm install --frozen-lockfile
-#   build        bun run build         -> pnpm --filter filedrop run build
-#   start        bun dist/index.js     -> node dist/index.js
-#
-# `--frozen-lockfile` is not optional here: CI installs with it too, so a
-# Dockerfile that resolved ranges loosely could produce a bundle built from
-# different dependency versions than the one that ships.
-#
-# `pnpm deploy` is NOT used. The bundle is self-contained (esbuild, `--bundle`),
-# so shipping `dist/` alone is sufficient, and `pnpm deploy` would drag a
-# resolved dependency tree in behind it for no runtime benefit.
-#
-# IF YOU RE-ACTIVATE THIS
-#
-# Three things the real deploy does that a bare container does not, and which are
-# the reason a container was never the production path:
-#
-#   1. Migrations. `dist/migrate.js` + `apps/api/drizzle/` are applied before the
-#      service restarts. This image ships the drizzle folder but never runs the
-#      migrator, so a container started against a pre-P3a schema would
-#      crash-loop on `buckets.organization_id`.
-#   2. Seeding. `dist/seed.js` adopts S3_ACCESS_KEY/S3_SECRET_KEY into the
-#      bootstrap organization. Skip it and /health answers 200 while every S3
-#      client gets 403 — the S3 surface has no environment fallback.
-#   3. WEB_DIST_PATH. The dashboard is only served when this points at a
-#      directory containing index.html. Unset, `resolveSpaRoot()` returns null and
-#      every SPA route 404s while the deploy still reports success.
-#
-# Run those three from wherever the environment lives (systemd uses
-# bws-exec; a container would need an env_file or secrets mount) before treating
-# a container as equivalent to the systemd unit.
+#   1. Migrations. `teleuploader migrate` must run against the database BEFORE the service
+#      starts. The binary selects on columns the journal introduces, so starting without
+#      them crash-loops the unit. This image ships database/sql/ but never runs the
+#      migrator — run it yourself, with the same environment the service gets.
+#   2. WEB_DIST_PATH. The dashboard is served only when this points at a directory
+#      containing index.html. The launcher in the systemd deploy sets it; a container
+#      must set it explicitly, or every SPA route 404s while /health answers 200.
+#   3. The S3 credential. `S3_ACCESS_KEY`/`S3_SECRET_KEY` seed the bootstrap
+#      organization's key on first use; without them the S3 surface answers 403.
 
-FROM node:24-alpine AS builder
+# ─── Build ────────────────────────────────────────────────────────────────────
+# `rust:1-bookworm` rather than a pinned minor: Cargo.toml declares rust-version 1.99, and
+# pinning an image tag that may not be published is how a fallback silently stops building.
+# `--locked` is what actually pins the dependency graph.
+FROM rust:1-bookworm AS builder
 
 WORKDIR /usr/src/app
 
-# corepack ships with Node 24 and provides the pnpm version pinned in the
-# root package.json (packageManager: pnpm@10.33.2), so the container builds with
-# the same package manager as CI and deploy.sh.
-RUN corepack enable
+# Manifests first: this layer is cached until a lockfile changes, so a source edit does
+# not re-resolve the dependency tree.
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY database ./database
 
-# Dependency manifests first: this layer is cached until a lockfile actually
-# changes, so source edits do not re-resolve the dependency tree.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-COPY apps/api/package.json ./apps/api/
-COPY apps/web/package.json ./apps/web/
+# `--locked` refuses to update Cargo.lock, so the binary is built from exactly the
+# dependency versions that were committed and tested.
+RUN cargo build --release --locked
 
-# `--frozen-lockfile` matches CI exactly. Without it a drifted lockfile would be
-# resolved silently here and never again.
-RUN pnpm install --frozen-lockfile
+# ─── Dashboard ────────────────────────────────────────────────────────────────
+FROM node:24-bookworm-slim AS web
 
-# Source.
-COPY apps ./apps
-COPY scripts ./scripts
+WORKDIR /usr/src/app/web
 
-# esbuild emits dist/index.js, dist/migrate.js and dist/seed.js.
-RUN pnpm --filter filedrop run build
-RUN pnpm --filter @teleuploader/web run build
+# `ci` rather than `install`: it refuses to update the lockfile.
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 
-# ─── Runner ────────────────────────────────────────────────────────────────
-FROM node:24-alpine AS runner
+COPY web ./
+RUN npm run build
 
-WORKDIR /usr/src/app
-ENV NODE_ENV=production
+# ─── Runtime ──────────────────────────────────────────────────────────────────
+FROM debian:bookworm-slim AS runner
 
-# The SPA is built here rather than in the builder only so `dist/web` sits beside
-# `dist/index.js` — the layout deploy.sh installs and the one the systemd wrapper
-# expects when WEB_DIST_PATH points at it.
-COPY --from=builder /usr/src/app/apps/api/dist ./dist
-COPY --from=builder /usr/src/app/apps/web/dist ./dist/web
+# `ca-certificates` is required, not cosmetic: the binary talks to api.telegram.org and to
+# Google's token and JWKS endpoints over TLS, and without a trust store every outbound
+# request fails.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
-# `drizzle/` is DATA, not code: esbuild bundles only the JS, so migrate.js cannot
-# find its journal unless the folder sits beside it. This is the same reason
-# deploy.sh ships it, and all of resolveMigrationsFolder()'s candidates miss
-# without it.
-COPY --from=builder /usr/src/app/apps/api/drizzle ./drizzle
+WORKDIR /opt/teleuploader
 
-# No `bun` anywhere: the bundle targets node22+ and the unit runs /usr/bin/node.
+COPY --from=builder /usr/src/app/target/release/teleuploader ./dist/teleuploader
+COPY --from=builder /usr/src/app/database/sql ./dist/sql
+COPY --from=web /usr/src/app/web/dist ./dist/web
+
+# The same launcher the systemd deploy writes, so the container and the unit start the
+# service the same way. It sets WEB_DIST_PATH because nothing else will.
+RUN printf '%s\n' \
+    '#!/bin/sh' \
+    'set -eu' \
+    'export WEB_DIST_PATH="${WEB_DIST_PATH:-/opt/teleuploader/dist/web}"' \
+    'exec /opt/teleuploader/dist/teleuploader "$@"' \
+    > /opt/teleuploader/dist/bin-teleuploader \
+    && chmod +x /opt/teleuploader/dist/bin-teleuploader
+
+# A non-root user, matching the unit's `User=teleuploader`.
+RUN useradd --system --home /var/lib/teleuploader --shell /usr/sbin/nologin teleuploader \
+    && mkdir -p /var/lib/teleuploader \
+    && chown -R teleuploader:teleuploader /var/lib/teleuploader
+USER teleuploader
+WORKDIR /var/lib/teleuploader
+
 EXPOSE 4000
 
-# No HEALTHCHECK here on purpose. The systemd unit has no healthcheck either —
-# deploy.sh probes /health from the OUTSIDE, on the port the running PID is
-# actually listening on, because the port is injected at run time and hardcoding
-# it in an image is exactly the assumption that broke once already (4189 -> 4000).
-
-CMD ["node", "dist/index.js"]
+# No HEALTHCHECK, deliberately. deploy.sh probes /health from the OUTSIDE on the port the
+# running PID actually listens on, because the port is injected at run time; hardcoding it
+# in an image is the assumption that broke once already (4189 -> 4000).
+#
+# Migrations are NOT run here. See point 1 above: run `teleuploader migrate --sql-dir
+# /opt/teleuploader/dist/sql` before starting, or the service will crash-loop.
+ENTRYPOINT ["/opt/teleuploader/dist/bin-teleuploader"]
