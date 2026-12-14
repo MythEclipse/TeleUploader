@@ -37,10 +37,10 @@ pre-commit:
     # `|| true` is still deliberate: pre-existing violations must not block a commit
     # that did not introduce them. `stage_fixed` puts any autofix into the same commit
     # rather than leaving it as dirt the next `git status` nags about.
-    biome-api:
-      root: "apps/api/"
-      glob: "*.{js,jsx,ts,tsx,json,jsonc,mjs,cjs,css}"
-      run: ./node_modules/.bin/biome check --write --no-errors-on-unmatched {staged_files} || true
+    # The API is Rust: rustfmt is its formatter, and it runs from the repo root.
+    rustfmt:
+      glob: "*.rs"
+      run: cargo fmt -- --check || cargo fmt
       stage_fixed: true
 
     biome-web:
@@ -62,9 +62,15 @@ pre-push:
     # change this (also measured); only a push carrying real changes runs the hook.
     #
     # A type error is the one class of defect a formatter cannot repair, and it is
-    # cheap enough to run on every push (measured ~0.9s for both apps).
+    # cheap enough to run on every push.
+    #
+    # The backend is Rust now, so this runs `cargo check` rather than the pnpm
+    # script. Leaving the pnpm command in place did not merely skip the check: it
+    # failed the push outright with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN, because the
+    # workspace lockfile no longer matches a package.json that no longer describes
+    # the backend.
     typecheck:
-      run: pnpm run typecheck
+      run: cargo check --all-targets
 
     # Bump the version, commit it, and stop the push once so the bump commit is
     # included on the next push. `--block-push-after-bump` is what makes the commit
