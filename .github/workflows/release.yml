@@ -89,9 +89,9 @@ jobs:
           # that matters — env!(CARGO_PKG_VERSION) is what /health reports, and an image
           # tagged vX.Y.Z around a binary that says something else is the exact drift this
           # check exists to stop.
-          other=$(node -p "require('./web/package.json').version")
+          other=$(node -p "require('./package.json').version")
           if [[ "$other" != "$version" ]]; then
-            echo "::error::web/package.json is on $other but the release is $version"
+            echo "::error::package.json is on $other but the release is $version"
             exit 1
           fi
 

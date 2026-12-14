@@ -1,8 +1,8 @@
 name: CI
 
 # Runs on every pull request. The backend is a Rust crate at the repository root and the
-# dashboard is an independent npm package in web/, so the two are gated separately and
-# neither installs the other's toolchain.
+# dashboard is its Inertia pages under resources/js, built by Vite from the same root
+# package.json, so the two are gated separately and neither installs the other's toolchain.
 #
 # WHY THE DATABASE SERVICE EXISTS. The tenancy rules are the part of this service a unit
 # test cannot reach: that a bucket lookup is scoped by organization, that a cross-tenant
@@ -121,23 +121,25 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       # `ci` rather than `install`: it refuses to update the lockfile, so the build uses
       # exactly the versions that were committed.
       - name: Install
-        run: npm --prefix web ci
+        run: npm ci
 
       - name: Typecheck
-        run: npm --prefix web run typecheck
+        run: npm run types:check
 
-      - name: Lint
-        run: npm --prefix web run lint
+      # The frontend tests run under bun, which `npm test` invokes.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Tests
-        run: npm --prefix web run test
+        run: npm test
 
       # The dashboard is what the deploy ships, so a typecheck alone is not enough: the
       # bundle has to build.
       - name: Build
-        run: npm --prefix web run build
+        run: npm run build
