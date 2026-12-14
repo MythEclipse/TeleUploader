@@ -1,6 +1,11 @@
-# dependencies (bun install)
+# dependencies
 node_modules
-package-lock.json
+
+# package-lock.json IS tracked now. It was ignored while the project used pnpm, where
+# the pnpm lockfile was the real one; the SPA is a plain npm package now, so npm ci
+# and setup-node's cache both need it. Ignoring it made CI fail with "Some specified
+# paths were not resolved, unable to cache dependencies" and left every install
+# resolving version ranges instead of the versions that were tested.
 
 # output
 out
@@ -32,10 +37,6 @@ S3_GUIDE.md
 .eslintcache
 .cache
 *.tsbuildinfo
-
-# moon toolchain cache — .moon/{workspace,toolchain}.yml and moon.yml ARE tracked
-.moon/cache
-.moon/docker
 
 # IntelliJ based IDEs
 .idea
@@ -83,4 +84,3 @@ AGENTS.md
 .claude/*.db
 
 # Agent scratch probes
-apps/api/.probe-conv/
