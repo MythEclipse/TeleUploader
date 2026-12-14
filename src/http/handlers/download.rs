@@ -74,14 +74,15 @@ async fn serve_stateless(pool: &BotPool, payload: &crate::support::stateless_lin
         .collect();
 
     let total = payload.size_bytes;
-    let bytes = match crate::services::storage::read_range(pool, &parts, 0, total.saturating_sub(1)).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            // The link is valid but the bytes are gone — the bot left the pool, or Telegram
-            // dropped the document. That is a 410, not a 404: the file existed.
-            return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
-        }
-    };
+
+    // Confirm the first part still resolves before committing to a 200. The body is streamed,
+    // so a document Telegram has dropped would otherwise surface as a truncated response
+    // rather than the 410 that says "this file existed and is gone".
+    if let Some(first) = parts.first()
+        && let Err(error) = pool.get_file_info(&first.telegram_file_id).await
+    {
+        return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
+    }
 
     let disposition = crate::support::disposition::content_disposition(
         if crate::support::disposition::should_render_inline(&payload.mime_type) {
@@ -92,10 +93,12 @@ async fn serve_stateless(pool: &BotPool, payload: &crate::support::stateless_lin
         &payload.file_name,
     );
 
-    let mut response = Response::new((StatusCode::OK, bytes));
+    let stream = crate::services::storage::stream_range(pool.clone(), parts, 0, total.saturating_sub(1));
+    let mut response = Response::new((StatusCode::OK, axum::body::Body::from_stream(stream)));
     response = response
         .with_header("content-type", payload.mime_type.clone())
         .with_header("content-disposition", disposition)
+        .with_header("content-length", total.to_string())
         .with_header("cache-control", "public, max-age=31536000, immutable");
 
     response
@@ -167,12 +170,14 @@ async fn serve_stored(pool: &BotPool, public_id: &str) -> Response {
         .collect();
 
     let total = file.size_bytes.max(0) as u64;
-    let bytes = match crate::services::storage::read_range(pool, &sources, 0, total.saturating_sub(1)).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
-        }
-    };
+
+    // Preflight the first part so a file Telegram has dropped is a 410 before any body bytes
+    // are sent, instead of a truncated 200.
+    if let Some(first) = sources.first()
+        && let Err(error) = pool.get_file_info(&first.telegram_file_id).await
+    {
+        return Response::new((StatusCode::GONE, format!("The file is no longer available: {error}")));
+    }
 
     let disposition = crate::support::disposition::content_disposition(
         if crate::support::disposition::should_render_inline(&file.mime_type) {
@@ -183,10 +188,12 @@ async fn serve_stored(pool: &BotPool, public_id: &str) -> Response {
         &file.file_name,
     );
 
-    let mut response = Response::new((StatusCode::OK, bytes));
+    let stream = crate::services::storage::stream_range(pool.clone(), sources, 0, total.saturating_sub(1));
+    let mut response = Response::new((StatusCode::OK, axum::body::Body::from_stream(stream)));
     response = response
         .with_header("content-type", file.mime_type.clone())
         .with_header("content-disposition", disposition)
+        .with_header("content-length", total.to_string())
         .with_header("cache-control", "public, max-age=31536000, immutable");
 
     response

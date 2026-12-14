@@ -23,6 +23,13 @@ use crate::services::telegram::{BotPool, FileChunk};
 use crate::support::compress::{Compression, decompress_chunk, maybe_compress_chunk};
 use crate::support::validation::{as_safe_chunk_size, chunk_count};
 
+/// How many parts a streaming read fetches ahead at once.
+///
+/// Bounded so a single download cannot hold an unbounded number of decompressed chunks in
+/// memory: at the 19 MiB chunk limit this is at most ~76 MiB in flight, and the bot pool's
+/// per-bot semaphore bounds the real concurrency again.
+const STREAM_CONCURRENCY: usize = 4;
+
 /// One stored chunk.
 #[derive(Debug, Clone)]
 pub struct StoredPart {
@@ -217,6 +224,76 @@ pub async fn read_part(pool: &BotPool, part: &ObjectPartSource) -> Result<Vec<u8
     })
 }
 
+/// The slice of a part that the file range `[start, end]` selects.
+///
+/// Returns inclusive offsets within the part, or `None` when the range misses it. Both the
+/// buffered and the streaming reader plan through this one function so they cannot drift
+/// apart; an off-by-one here silently truncates or duplicates bytes at a chunk boundary.
+fn overlap(part_start: u64, part_size: u64, start: u64, end: u64) -> Option<(usize, usize)> {
+    if part_size == 0 {
+        return None;
+    }
+
+    let part_end = part_start + part_size - 1;
+    if end < part_start || start > part_end {
+        return None;
+    }
+
+    Some((
+        start.saturating_sub(part_start) as usize,
+        (end.min(part_end) - part_start) as usize,
+    ))
+}
+
+/// Reads a slice of one part, asking Telegram only for the bytes it can address.
+///
+/// A raw part's stored bytes are its plaintext bytes, so a slice inside it is a byte range
+/// Telegram can serve directly — a seek into a video reads a few kilobytes instead of a
+/// whole 19 MiB chunk. A gzip part has no such mapping (the decoder needs the stream from
+/// its first byte), so the chunk is fetched, decoded, and then sliced.
+async fn read_part_slice(
+    pool: &BotPool,
+    part: &ObjectPartSource,
+    start: usize,
+    end: usize,
+) -> Result<Vec<u8>, StorageError> {
+    let algorithm = Compression::from_db_value(part.compression_algorithm.as_deref());
+    let length = end.saturating_sub(start) + 1;
+    let part_size = part.size_bytes.max(0) as usize;
+
+    // A slice that is not the whole part is worth addressing directly; one that is the whole
+    // part would save nothing and cost an extra header.
+    if algorithm == Compression::None && (start > 0 || length < part_size) {
+        let info = pool
+            .get_file_info(&part.telegram_file_id)
+            .await
+            .map_err(|e| StorageError::Telegram(e.to_string()))?;
+
+        match pool.download_byte_range(&info, start as u64, length as u64).await {
+            Ok(bytes) => return Ok(bytes),
+            // A row can outlive the bytes Telegram actually holds, so a range the record
+            // says exists can be refused. Falling back to the whole part and slicing is
+            // what the reader did before ranged reads existed, and it still recovers a
+            // part whose stored size is understated.
+            Err(error) => {
+                tracing::debug!(
+                    part_number = part.part_number,
+                    %error,
+                    "ranged telegram read failed; falling back to the whole part"
+                );
+            }
+        }
+    }
+
+    let bytes = read_part(pool, part).await?;
+    let slice_end = (end + 1).min(bytes.len());
+    if start >= slice_end {
+        return Ok(Vec::new());
+    }
+
+    Ok(bytes[start..slice_end].to_vec())
+}
+
 /// Reads a byte range spanning the given parts.
 ///
 /// `start` and `end` are offsets into the whole file, inclusive. The parts are expected in
@@ -231,28 +308,15 @@ pub async fn read_range(
     let mut offset: u64 = 0;
 
     for part in parts {
-        let part_start = offset;
         let part_size = part.size_bytes.max(0) as u64;
-        let part_end = part_start + part_size.saturating_sub(1);
+        let part_start = offset;
         offset += part_size;
 
-        if part_size == 0 {
+        let Some((relative_start, relative_end)) = overlap(part_start, part_size, start, end) else {
             continue;
-        }
-        if end < part_start || start > part_end {
-            continue;
-        }
+        };
 
-        let bytes = read_part(pool, part).await?;
-
-        let relative_start = start.saturating_sub(part_start) as usize;
-        let relative_end = (end.min(part_end) - part_start) as usize;
-
-        if relative_start >= bytes.len() {
-            continue;
-        }
-        let slice_end = (relative_end + 1).min(bytes.len());
-        out.extend_from_slice(&bytes[relative_start..slice_end]);
+        out.extend_from_slice(&read_part_slice(pool, part, relative_start, relative_end).await?);
     }
 
     Ok(out)
@@ -263,9 +327,13 @@ pub async fn read_range(
 /// Preferred over [`read_range`] for a whole-object GET: a 30 MB file read through
 /// `read_range` is 30 MB of resident memory per concurrent download, while this yields each
 /// part as it arrives. Parts are fetched with bounded concurrency and yielded in order, so
-/// the slowest Telegram fetch sets the latency rather than the sum of all of them.
-pub async fn stream_range(
-    pool: std::sync::Arc<BotPool>,
+/// the slowest Telegram fetch in a window sets the latency rather than the sum of all of them.
+///
+/// The pool is taken by value because the returned stream must own it: the response body
+/// outlives the handler that built it. `BotPool` is cheap to clone and every clone shares the
+/// same bots, semaphores and file-info cache.
+pub fn stream_range(
+    pool: BotPool,
     parts: Vec<ObjectPartSource>,
     start: u64,
     end: u64,
@@ -275,33 +343,24 @@ pub async fn stream_range(
     let mut offset: u64 = 0;
 
     for part in parts {
-        let part_start = offset;
         let part_size = part.size_bytes.max(0) as u64;
-        let part_end = part_start + part_size.saturating_sub(1);
+        let part_start = offset;
         offset += part_size;
 
-        if part_size == 0 || end < part_start || start > part_end {
-            continue;
+        if let Some((relative_start, relative_end)) = overlap(part_start, part_size, start, end) {
+            plan.push((part, relative_start, relative_end));
         }
-
-        plan.push((
-            part,
-            start.saturating_sub(part_start) as usize,
-            (end.min(part_end) - part_start) as usize,
-        ));
     }
 
-    futures_util::stream::iter(plan).then(move |(part, relative_start, relative_end)| {
-        let pool = std::sync::Arc::clone(&pool);
-        async move {
-            let bytes = read_part(&pool, &part).await?;
-            let slice_end = (relative_end + 1).min(bytes.len());
-            if relative_start >= slice_end {
-                return Ok(bytes::Bytes::new());
+    futures_util::stream::iter(plan)
+        .map(move |(part, relative_start, relative_end)| {
+            let pool = pool.clone();
+            async move {
+                let bytes = read_part_slice(&pool, &part, relative_start, relative_end).await?;
+                Ok(bytes::Bytes::from(bytes))
             }
-            Ok(bytes::Bytes::from(bytes[relative_start..slice_end].to_vec()))
-        }
-    })
+        })
+        .buffered(STREAM_CONCURRENCY)
 }
 
 /// How many chunks a file of `size_bytes` needs.
@@ -319,46 +378,21 @@ mod tests {
         assert_eq!(expected_part_count(250, 100), 3);
     }
 
-    /// The range arithmetic is the part most likely to be off by one, so it is checked
-    /// without a bot pool by re-implementing only the planning step.
+    /// The range arithmetic is what decides which bytes each part contributes, so an
+    /// off-by-one here truncates or repeats data at a chunk boundary. Two 10-byte parts:
+    /// `a` holds 0..=9 and `b` holds 10..=19.
     #[test]
-    fn range_planning_covers_the_requested_bytes() {
-        let parts = [
-            ObjectPartSource {
-                telegram_file_id: "a".to_owned(),
-                size_bytes: 10,
-                stored_size_bytes: 10,
-                compression_algorithm: None,
-                part_number: 1,
-            },
-            ObjectPartSource {
-                telegram_file_id: "b".to_owned(),
-                size_bytes: 10,
-                stored_size_bytes: 10,
-                compression_algorithm: None,
-                part_number: 2,
-            },
-        ];
-
+    fn overlap_selects_the_bytes_a_range_needs() {
         // A range entirely inside the second part.
-        let (start, end) = (12u64, 15u64);
-        let mut plan = Vec::new();
-        let mut offset = 0u64;
-        for part in &parts {
-            let part_start = offset;
-            let part_size = part.size_bytes as u64;
-            let part_end = part_start + part_size - 1;
-            offset += part_size;
-            if end < part_start || start > part_end {
-                continue;
-            }
-            plan.push((
-                part.part_number,
-                start.saturating_sub(part_start),
-                end.min(part_end) - part_start,
-            ));
-        }
-
-        assert_eq!(plan, vec![(2, 2, 5)]);
+        assert_eq!(overlap(10, 10, 12, 15), Some((2, 5)));
+        // A range that starts in one part and ends in the next.
+        assert_eq!(overlap(0, 10, 8, 12), Some((8, 9)));
+        assert_eq!(overlap(10, 10, 8, 12), Some((0, 2)));
+        // A whole-part read reaches its last byte.
+        assert_eq!(overlap(10, 10, 10, 19), Some((0, 9)));
+        // A range past the end selects nothing.
+        assert_eq!(overlap(10, 10, 20, 30), None);
+        // An empty part contributes nothing, even when the range points at it.
+        assert_eq!(overlap(0, 0, 0, 0), None);
     }
 }

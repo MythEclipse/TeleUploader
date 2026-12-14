@@ -37,6 +37,13 @@ const MAX_TRANSIENT_RETRIES: u32 = 3;
 const MAX_OUTER_RETRIES: u32 = 10;
 /// How long a resolved `file_path` stays cached.
 const FILE_INFO_TTL: Duration = Duration::from_secs(3600);
+/// The most `file_id → file_path` entries to retain.
+///
+/// The cache exists to skip a `getFile` round trip per stored part on a download, but an
+/// unbounded cache is a memory leak the workload controls: each chunk of a large object is a
+/// distinct `file_id`, so a busy tenant would grow it without limit. 100k entries is enough
+/// to hold the hot set for every realistic object and still caps memory at a few tens of MB.
+const FILE_INFO_CACHE_CAPACITY: u64 = 100_000;
 
 /// The bytes to upload.
 ///
@@ -174,6 +181,11 @@ struct BotEntry {
 }
 
 /// The pool of bots sharing the storage chat.
+///
+/// `Clone` is cheap and shares everything: the bot entries are behind `Arc`, `reqwest::Client`
+/// is an `Arc` internally, and the `moka` cache clones to the same underlying cache. It exists
+/// so a streaming response can own a handle to the pool for its lifetime.
+#[derive(Clone)]
 pub struct BotPool {
     bots: Vec<Arc<BotEntry>>,
     chat_id: i64,
@@ -218,7 +230,10 @@ impl BotPool {
                 .timeout(TELEGRAM_API_TIMEOUT)
                 .build()
                 .expect("the HTTP client builder accepts a static timeout"),
-            file_info_cache: Cache::builder().time_to_live(FILE_INFO_TTL).build(),
+            file_info_cache: Cache::builder()
+                .time_to_live(FILE_INFO_TTL)
+                .max_capacity(FILE_INFO_CACHE_CAPACITY)
+                .build(),
         }
     }
 
@@ -577,9 +592,23 @@ impl BotPool {
     /// The download host is derived from the owning bot's token, so this goes through the
     /// same bot that `get_file_info` reported.
     pub async fn download_file(&self, info: &TelegramFileInfo) -> Result<reqwest::Response, TelegramError> {
+        self.download_file_partial(info, None).await
+    }
+
+    /// Opens a stored document, optionally asking for a byte range.
+    async fn download_file_partial(
+        &self,
+        info: &TelegramFileInfo,
+        range: Option<(u64, u64)>,
+    ) -> Result<reqwest::Response, TelegramError> {
         let url = format!("https://api.telegram.org/file/bot{}/{}", info.bot_token, info.file_path);
 
-        let response = self.http.get(&url).send().await.map_err(|e| TelegramError {
+        let mut request = self.http.get(&url);
+        if let Some((start, end)) = range {
+            request = request.header("range", format!("bytes={start}-{end}"));
+        }
+
+        let response = request.send().await.map_err(|e| TelegramError {
             message: format!("telegram file download failed: {e}"),
             retry_after: None,
         })?;
@@ -597,19 +626,72 @@ impl BotPool {
     /// Downloads a stored document into memory.
     pub async fn download_to_bytes(&self, info: &TelegramFileInfo) -> Result<Vec<u8>, TelegramError> {
         let response = self.download_file(info).await?;
-        let mut stream = response.bytes_stream();
-        let mut buffer = Vec::with_capacity(info.file_size.max(0) as usize);
+        collect_body(response).await
+    }
 
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| TelegramError {
-                message: format!("telegram file stream failed: {e}"),
-                retry_after: None,
-            })?;
-            buffer.extend_from_slice(&chunk);
+    /// Downloads a byte range of a stored document.
+    ///
+    /// Telegram's file endpoint honours `Range`, so seeking into a 19 MiB chunk costs one
+    /// request for the bytes actually wanted instead of a whole-chunk download and decode.
+    /// When the endpoint answers `200` rather than `206` it ignored the header, in which
+    /// case the full body is read and sliced: still the requested bytes, just at the old
+    /// cost. Only callers that know the bytes are stored raw can use this — a gzip part has
+    /// no offset mapping.
+    pub async fn download_byte_range(
+        &self,
+        info: &TelegramFileInfo,
+        start: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, TelegramError> {
+        if length == 0 {
+            return Ok(Vec::new());
         }
 
-        Ok(buffer)
+        let end = start.saturating_add(length - 1);
+        let response = self.download_file_partial(info, Some((start, end))).await?;
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let body = collect_body(response).await?;
+
+        if partial {
+            return Ok(body);
+        }
+
+        // The server sent the whole document. Slice it, and say so rather than returning a
+        // short answer if the range starts past the end of what it holds.
+        let from = start as usize;
+        let to = from.saturating_add(length as usize).min(body.len());
+        if from >= body.len() {
+            return Err(TelegramError {
+                message: format!(
+                    "telegram returned {} bytes, fewer than the requested range started at {from}",
+                    body.len()
+                ),
+                retry_after: None,
+            });
+        }
+
+        Ok(body[from..to].to_vec())
     }
+}
+
+/// Reads a downloaded response into memory.
+///
+/// Deliberately not pre-sized from `file_size`: that number comes from the response, and
+/// reserving it up front would let a wrong or hostile size claim allocate memory the body
+/// never fills. The buffer grows as bytes actually arrive.
+async fn collect_body(response: reqwest::Response) -> Result<Vec<u8>, TelegramError> {
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| TelegramError {
+            message: format!("telegram file stream failed: {e}"),
+            retry_after: None,
+        })?;
+        buffer.extend_from_slice(&chunk);
+    }
+
+    Ok(buffer)
 }
 
 /// Finds the uploaded file reference in a send response.

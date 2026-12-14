@@ -744,7 +744,7 @@ async fn copy_object(context: &S3Context, bucket_id: Uuid, key: &str, source: &s
     let found = find_bucket(context.organization_id, source_bucket).await?;
     let file = find_object(found.id, source_key).await?;
 
-    crate::services::object::copy_object(&context.pool, bucket_id, key, &file)
+    crate::services::object::copy_object(bucket_id, key, &file)
         .await
         .map_err(|e| S3Error::internal(e.to_string(), format!("/{key}")))?;
 

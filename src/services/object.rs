@@ -204,9 +204,7 @@ async fn upload_chunks(pool: &BotPool, body: &[u8], key: &str) -> Result<Vec<Upl
 /// The bytes are not re-uploaded: the new `files` row and its `file_parts` rows point at the
 /// same Telegram documents. That is correct because a `file_id` is not consumed by being
 /// referenced, and it makes a copy of a large object instantaneous.
-pub async fn copy_object(pool: &BotPool, bucket_id: Uuid, key: &str, source: &File) -> Result<File, ObjectError> {
-    let _ = pool;
-
+pub async fn copy_object(bucket_id: Uuid, key: &str, source: &File) -> Result<File, ObjectError> {
     let source_parts = FilePart::query()
         .filter(FilePart::file_id.eq(source.id))
         .order_by(FilePart::part_number.asc())
@@ -475,10 +473,11 @@ pub async fn object_parts(file: &File) -> Result<Vec<FilePart>, ObjectError> {
 
 /// Serves an object, honouring a `Range` header.
 ///
-/// The whole body is assembled before it is returned rather than streamed, because the S3
-/// route answers through the framework's `Response`, which takes a complete body. A range
-/// request still avoids fetching parts it does not need, which is where the cost actually
-/// is: the Telegram round-trip, not the copy.
+/// The body is streamed part by part rather than assembled in memory. Buffering the whole
+/// object held `size_bytes` of resident memory for the life of the response, so a handful of
+/// concurrent large downloads could exhaust the process; `stream_range` yields each part as it
+/// arrives. A range request still fetches only the parts it overlaps, so the Telegram
+/// round-trip is skipped for the untouched tail.
 pub async fn serve_object(
     context: &crate::services::s3::S3Context,
     bucket: &str,
@@ -509,9 +508,8 @@ pub async fn serve_object(
         &file.file_name,
     );
 
-    let range = crate::support::range::parse_range_header(range_header, total_size);
-
-    let (body, status, content_range) = match range {
+    let (status, start, end, content_range) = match crate::support::range::parse_range_header(range_header, total_size)
+    {
         crate::support::range::RangeSpec::Invalid => {
             let mut response = context.empty(StatusCode::RANGE_NOT_SATISFIABLE);
             response = response.with_header(
@@ -520,30 +518,21 @@ pub async fn serve_object(
             );
             return Ok(response);
         }
-        crate::support::range::RangeSpec::Valid { start, end } => {
-            let bytes = crate::services::storage::read_range(&context.pool, &sources, start, end)
-                .await
-                .map_err(|e| ObjectError::Telegram(e.to_string()))?;
-
-            (
-                bytes,
-                StatusCode::PARTIAL_CONTENT,
-                Some(crate::support::range::content_range(start, end, total_size)),
-            )
-        }
-        crate::support::range::RangeSpec::None => {
-            let bytes = crate::services::storage::read_range(&context.pool, &sources, 0, total_size.saturating_sub(1))
-                .await
-                .map_err(|e| ObjectError::Telegram(e.to_string()))?;
-
-            (bytes, StatusCode::OK, None)
-        }
+        crate::support::range::RangeSpec::Valid { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end,
+            Some(crate::support::range::content_range(start, end, total_size)),
+        ),
+        crate::support::range::RangeSpec::None => (StatusCode::OK, 0, total_size.saturating_sub(1), None),
     };
 
-    let _ = (bucket, key);
+    // Every part overlaps the requested range, so the streamed length is exactly this. It is
+    // set explicitly because a chunked S3 response breaks clients that preallocate.
+    let length = if total_size == 0 { 0 } else { end - start + 1 };
 
-    let length = body.len();
-    let mut response = Response::new((status, body));
+    let stream = crate::services::storage::stream_range((*context.pool).clone(), sources, start, end);
+    let mut response = Response::new((status, axum::body::Body::from_stream(stream)));
 
     for (name, value) in crate::http::s3_headers::base_headers(&context.request_id) {
         response = response.with_header(name, value);
@@ -559,6 +548,8 @@ pub async fn serve_object(
     if let Some(content_range) = content_range {
         response = response.with_header("content-range", content_range);
     }
+
+    let _ = (bucket, key);
 
     Ok(response)
 }
