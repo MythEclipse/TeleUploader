@@ -9,6 +9,80 @@ history, and the release sections below are reconstructed from it.
 
 ### Added
 
+* **web:** the dashboard's write actions now have routes. `POST /app/{orgSlug}/buckets`,
+  `DELETE /app/{orgSlug}/buckets/{bucketName}`, `POST /app/{orgSlug}/buckets/{bucketName}/move`,
+  `DELETE /app/{orgSlug}/buckets/{bucketName}/objects/{*key}`, `POST /app/{orgSlug}/credentials`,
+  `DELETE /app/{orgSlug}/credentials/{id}` and `POST /logout` are served by
+  `src/http/handlers/console.rs`. Every one re-resolves the tenant from the session and
+  enforces the role (`can_write` / `can_manage`), so a slug the caller is not a member of is
+  a 404 rather than a cross-tenant write. Before this the dashboard's buttons posted to
+  routes that did not exist and the service answered 403.
+* **web:** a freshly issued S3 key shows its secret once, in
+  `resources/js/lib/issued-credential.tsx`. The handler puts the key pair in the session and
+  the dashboard reads it with `pull`, which removes it as it reads, so the value reaches
+  exactly one render and a reload or back-navigation shows nothing. The block stays until the
+  visitor confirms, the secret is masked until revealed, and the primary action copies an
+  `S3_ENDPOINT`/`S3_REGION`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` block rather than a bare string.
+* **web:** `GET /build/{*path}` serves the Vite output with `cache-control: public,
+  max-age=31536000, immutable`, and `manifest.json` with `no-cache`. Measured before this:
+  the build was 752 KB across 15 files and every response carried only `etag` and
+  `last-modified`, so a returning visitor revalidated all of it. A content hash in the
+  filename is what makes the year safe; the manifest is the one file whose URL does not
+  change when its contents do.
+
+### Changed
+
+* **web:** responses are compressed. `tower-http`'s `CompressionLayer` is appended to the
+  global middleware group, so the HTML, the stylesheet, the bundles and the S3 data plane all
+  get it. Measured against production before this: no response carried a `content-encoding`
+  even when the client asked. The home page shipped 105,888 bytes of HTML that gzip makes
+  35,081, the stylesheet 132,931 → 19,217, and the entry bundle 417,288 → 131,978.
+* **web:** the media preview dialog is loaded on first click rather than with the file list.
+  It is the largest dependency the landing page pulled in (40 kB raw) and most visits never
+  open it, so `Home` went from 70.6 kB to 6.4 kB and the dialog arrives when it is asked for.
+* **web:** the theme survives a reload. `resources/views/app.html` gains an inline script
+  that resolves the stored preference before first paint; `startTheme()` was exported but
+  never called, so a visitor whose theme was `dark` got a light flash and a document that
+  disagreed with its own storage. `app.tsx` now starts the store, which is what keeps the
+  toggle's icon and the page in agreement.
+* **web:** `app.css` imports `@ui-sdk/core/layer.css` before `web.css` instead of declaring
+  `@layer ui-sdk` itself, which is the cascade order the library documents. Two dead
+  utilities (`bg-grid`, `text-gradient`) and their call sites are gone.
+* **web:** `.btn--icon-sm` is 2rem rather than 1.75rem. 28px was below the WCAG 2.2 pointer
+  minimum; the glyph is unchanged, only the hit area grew. A duplicate rule that silently
+  overrode the first is removed.
+
+### Fixed
+
+* **web:** the bucket page rendered nothing. It destructured `objects.objects` and
+  `objects.prefixes`, but `list_objects` returns `{ bucket, prefix, folders, files }`, so
+  `files.length` threw on `undefined` for every signed-in visitor. The page now uses the
+  `ObjectListing` shape the type file already described.
+* **web:** a bucket row's download link points at `/f/<publicId>` instead of `/f/<key>`.
+  `download::serve` resolves its id against `files.public_id`, so every link built from the
+  S3 key answered 404. `list_objects` now sends the id alongside the key.
+* **web:** `bg-panel-2` is not a token and never was, so five call sites had no background
+  and no hover state. They use `bg-panel-inset` and `bg-panel-hover`, which exist.
+* **web:** the header no longer overflows at 390px. Measured: content was 423px inside a
+  390px viewport and the sign-in control was clipped. Nav labels collapse to icons below
+  `sm`, the actions cluster cannot shrink, and the nav scrolls instead of pushing the page.
+* **web:** the file table is usable on a phone. The type icon and the copy-link action are
+  hidden below `sm` — at 390px they took the width the filename needed, and the measured
+  result was "screensh…" for a name whose full text is the only way to tell it from its
+  neighbour. The credentials table scrolls inside its own card instead of scrolling the
+  document 7px sideways.
+* **web:** the "New bucket" control creates a bucket. It was a link back to the page it was
+  already on.
+* **web:** the sign-in link points at `/app/login`. It was `/login`, which no route serves.
+* **web:** the loading bar uses the brand colour. It was `#7c5cff`, a violet that appears
+  nowhere else in the palette.
+* **web:** the dropzone is no longer double-bordered or capped at 24rem. ui-sdk's dropzone
+  already draws a dashed border, so the app's own `border-dashed` wrapper drew a second one
+  inside it; and the library's `max-width: 24rem` left 384px of a 1232px card in use. The
+  wrapper carries the tint only and `max-w-none` lifts the cap.
+* **web:** two `Select`/`Table` doc comments that cited a non-existent `index.html` now name
+  `resources/views/app.html`, the view that actually exists.
+
 * **rust:** a complete port of the backend to `laravel-rust` 0.3 — configuration sections,
   route groups, models, services and support modules in the Laravel-for-Rust layout rather
   than the TypeScript project's domain/application/infrastructure layers. Covers the S3
