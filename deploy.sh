@@ -629,8 +629,34 @@ done
 
 if [ -n "$port" ]; then
   url="http://127.0.0.1:${port}${HEALTH_PATH}"
-  say "health-check $url"
-  body="$(curl -fsS -m 5 --retry 15 --retry-delay 2 --retry-connrefused --retry-all-errors "$url")"
+
+  # THE PROBE MUST SEND THE CONFIGURED HOST.
+  #
+  # The framework's TrustHosts middleware answers a bare 400 to any request whose Host is
+  # not the application's APP_URL (here, BASE_URL). Probing 127.0.0.1 directly therefore
+  # gets 400 from a service that is serving the public name perfectly — which is exactly
+  # what happened: the deploy failed on a 400 while the service was healthy.
+  #
+  # The Host header is taken from the unit's own BASE_URL, so the probe asks for the same
+  # host a real client does, over loopback.
+  probe_host="$(as_root tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null \
+    | sed -n 's/^BASE_URL=//p' | head -1 \
+    | sed -e 's#^[a-z]*://##' -e 's#/.*##')"
+  if [ -z "$probe_host" ]; then
+    # APP_URL is the framework's own name and wins when set, so it is the other candidate.
+    probe_host="$(as_root tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null \
+      | sed -n 's/^APP_URL=//p' | head -1 \
+      | sed -e 's#^[a-z]*://##' -e 's#/.*##')"
+  fi
+  if [ -z "$probe_host" ]; then
+    # No configured origin means TrustHosts has nothing to trust, so a 400 here would be
+    # the server's correct answer. Say so instead of blaming the service.
+    boom "the unit's environment has neither BASE_URL nor APP_URL, so the host is untrusted and every request would be refused. Set BASE_URL to the public origin."
+  fi
+
+  say "health-check $url (Host: $probe_host)"
+  body="$(curl -fsS -m 5 --retry 15 --retry-delay 2 --retry-connrefused --retry-all-errors \
+    -H "Host: ${probe_host}" "$url")"
   say "health: $body"
 
   # ── version probe — prove the NEW binary is what is running ────────────────
@@ -687,8 +713,9 @@ if [ -n "$port" ]; then
     # in one request. Status alone is not enough: the S3 catch-all answers 200 for
     # some paths, and what proves the DASHBOARD answered is the HTML content-type.
     root_meta="$(curl -fsS -m 5 --retry 15 --retry-delay 2 --retry-connrefused --retry-all-errors \
+      -H "Host: ${probe_host}" \
       -o /tmp/teleuploader-root-probe.body -w '%{http_code} %{content_type}' "$root_url")" \
-      || boom "site root probe failed: $root_url did not answer 200"
+      || boom "site root probe failed: $root_url did not answer 200 with Host: $probe_host"
     case "$root_meta" in
       200*text/html*) say "site root: $root_meta" ;;
       *) boom "site root probe got '$root_meta', expected 200 with text/html — the SPA is installed but WEB_DIST_PATH is not reaching the unit" ;;
