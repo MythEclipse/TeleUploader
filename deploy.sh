@@ -639,13 +639,16 @@ if [ -n "$port" ]; then
   #
   # The Host header is taken from the unit's own BASE_URL, so the probe asks for the same
   # host a real client does, over loopback.
-  probe_host="$(as_root tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null \
-    | sed -n 's/^BASE_URL=//p' | head -1 \
+  # `as_root cat` rather than `< /proc/...`: the redirection is performed by THIS shell
+  # before `as_root` runs, so it fails with "Permission denied" on a process owned by
+  # another user even though root could read it.
+  unit_env="$(as_root cat "/proc/${pid}/environ" 2>/dev/null | tr '\0' '\n' || true)"
+
+  probe_host="$(printf '%s\n' "$unit_env" | sed -n 's/^BASE_URL=//p' | head -1 \
     | sed -e 's#^[a-z]*://##' -e 's#/.*##')"
   if [ -z "$probe_host" ]; then
     # APP_URL is the framework's own name and wins when set, so it is the other candidate.
-    probe_host="$(as_root tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null \
-      | sed -n 's/^APP_URL=//p' | head -1 \
+    probe_host="$(printf '%s\n' "$unit_env" | sed -n 's/^APP_URL=//p' | head -1 \
       | sed -e 's#^[a-z]*://##' -e 's#/.*##')"
   fi
   if [ -z "$probe_host" ]; then
@@ -699,10 +702,11 @@ if [ -n "$port" ]; then
     # and a missing one when both answer, and this check catches the case where the launcher
     # and the install disagree.
     say "checking the unit's environment carries WEB_DIST_PATH"
-    unit_env_dump=/proc/"${pid}"/environ
-    if [ ! -r "$unit_env_dump" ]; then
-      say "NOTE: cannot read $unit_env_dump (permissions) — relying on the HTTP probe alone"
-    elif tr '\0' '\n' < "$unit_env_dump" | grep -qx "WEB_DIST_PATH=${WEB_DIST_PATH}"; then
+    # `$unit_env` was read through as_root above; reuse it rather than opening
+    # /proc/<pid>/environ again, which a plain redirect cannot do across users.
+    if [ -z "$unit_env" ]; then
+      say "NOTE: could not read the unit's environment (permissions) — relying on the HTTP probe alone"
+    elif printf '%s\n' "$unit_env" | grep -qx "WEB_DIST_PATH=${WEB_DIST_PATH}"; then
       say "unit environment carries WEB_DIST_PATH (matches this release)"
     else
       say "unit environment does NOT carry WEB_DIST_PATH=${WEB_DIST_PATH}"
