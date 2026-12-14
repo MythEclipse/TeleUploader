@@ -34,6 +34,10 @@ history, and the release sections below are reconstructed from it.
   mounted on `/` above the file list. Drop or choose files, watch per-file progress, then
   copy the absolute `/f/<id>` link the server returns. It refreshes the listing once per
   batch, not once per file.
+* **web:** `GET /upload` puts the public uploader on a page of its own, and the header links
+  to it from every page. Embedding it only inside the file list meant a visitor handed this
+  site's address had no URL to open and no link to click — the feature existed and could not
+  be found. Both surfaces render the same component, so there is one implementation.
 * **storage:** a public upload always writes its `file_parts` rows, including a single-chunk
   one. The TypeScript `storeStateless` skipped them when `!single`, which is what left 7,298
   bucket-less rows with no parts to serve from.
