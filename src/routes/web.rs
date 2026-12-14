@@ -35,6 +35,14 @@ pub fn routes(route: &mut Router) {
     // The public home: the file explorer, open to anyone.
     route.get("/", handlers::pages::home);
 
+    // The public uploader, on a page of its own.
+    //
+    // `/upload` is a static prefix, so it cannot be read as a bucket name — but it sits in
+    // the S3 namespace, so it MUST be registered before the S3 catch-all (it is: this group
+    // is registered first in `app.rs`). Without its own URL the uploader existed only inside
+    // the file list, which meant a visitor handed this site's address had nothing to open.
+    route.get("/upload", handlers::pages::upload);
+
     // Sign-in.
     route.get("/app/login", handlers::pages::login);
 

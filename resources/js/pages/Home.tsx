@@ -5,12 +5,17 @@
  * chose to share, and the page needs no session, which is why it is the one page rendered
  * without a tenant in the URL.
  *
- * ## Why the uploader is on this page
+ * ## Why the uploader is ALSO on `/upload`
  *
  * The upload endpoint is public — it takes no session and no key — so the surface that uses
- * it belongs where the public already is. Putting it on a separate `/upload` page would add
- * a navigation step to the only action a visitor can take, and the empty state below already
- * tells them to upload something; the form should be the thing they see next.
+ * it belongs where the public already is, and a visitor who arrives to browse should be able
+ * to upload without navigating away. That is why the form stays here.
+ *
+ * It is not the ONLY place it belongs, though, which is what this page used to claim. A
+ * visitor who was handed this site's address wants to put a file somewhere and had no URL to
+ * open and no link to click: the feature existed and could not be found. `/upload` is that
+ * URL, and the header links to it from every page. Both surfaces render the same component,
+ * so there is still one implementation to keep correct.
  *
  * ## Why the list is a page prop
  *

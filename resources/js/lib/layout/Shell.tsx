@@ -16,7 +16,7 @@
  */
 
 import { Link, usePage } from '@inertiajs/react';
-import { Cloud, Files, LayoutDashboard } from 'lucide-react';
+import { Cloud, Files, LayoutDashboard, Upload as UploadIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -33,13 +33,19 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
     const dashboardHref = activeOrg ? `/app/${activeOrg.slug}/dashboard` : null;
 
     /*
-     * The app has exactly two destinations: the file browser and the dashboard. Matching
-     * each link against its own href left BOTH unmarked on `/<org>/<bucket>` — the file
-     * browser lives on a different URL shape from the `Files` link's `/`. So the split is by
-     * destination, not by prefix: the dashboard is current when the path is a dashboard, and
-     * files is current otherwise.
+     * Three destinations, each matched on its own shape rather than by prefix.
+     *
+     * Matching on prefix was wrong from the start: the file browser also lives on
+     * `/<org>/<bucket>`, which shares no prefix with `/`, so `Files` went unmarked there. And
+     * a plain `startsWith` on `/upload` would mark Upload current on `/uploadanything`, so the
+     * comparison is on the exact path with its trailing slash trimmed.
+     *
+     * `Files` is therefore current on the explorer's own URL and on any bucket page — the two
+     * shapes that show a file list — and on nothing else.
      */
+    const onUpload = pathname.replace(/\/+$/, '') === '/upload';
     const onDashboard = pathname.endsWith('/dashboard');
+    const onFiles = !onUpload && !onDashboard;
 
     return (
         <div className="flex min-h-dvh flex-col bg-canvas">
@@ -56,9 +62,13 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                     </Link>
 
                     <nav aria-label="Primary" className="flex items-center gap-0.5">
-                        <Link href="/" aria-current={onDashboard ? undefined : 'page'} className="nav-link">
+                        <Link href="/" aria-current={onFiles ? 'page' : undefined} className="nav-link">
                             <Files aria-hidden="true" />
                             Files
+                        </Link>
+                        <Link href="/upload" aria-current={onUpload ? 'page' : undefined} className="nav-link">
+                            <UploadIcon aria-hidden="true" />
+                            Upload
                         </Link>
                         {dashboardHref ? (
                             <Link

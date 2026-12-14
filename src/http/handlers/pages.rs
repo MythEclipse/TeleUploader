@@ -9,8 +9,8 @@
 //!
 //! The previous design had a single `/api/v1/*` dispatcher because a JSON API has no
 //! opinion about which URL is a page. Inertia does: a page is identified by its route, and
-//! a handler that renders one page is what makes the route table readable. Four pages, four
-//! handlers.
+//! a handler that renders one page is what makes the route table readable. One page, one
+//! handler.
 //!
 //! ## Tenant resolution happens here, not in the browser
 //!
@@ -75,6 +75,17 @@ pub async fn home(request: Request) -> laravel::Result<Page> {
             signedIn => signed_in,
         },
     ))
+}
+
+/// `GET /upload` — the public uploader on a page of its own.
+///
+/// The same component the explorer embeds, given a URL. The uploader is public — no session,
+/// no key — so the page needs no tenant and no sign-in check; `signedIn` only changes the
+/// sentence above the dropzone.
+pub async fn upload(config: Inject<TeleUploaderConfig>, request: Request) -> laravel::Result<Page> {
+    let signed_in = get_authenticated_caller(&config, &request).await.is_some();
+
+    Ok(inertia::render("Upload", props! { signedIn => signed_in }))
 }
 
 /// `GET /login` — sign-in.
