@@ -127,6 +127,19 @@ async fn serve_stored(config: &TeleUploaderConfig, pool: &BotPool, public_id: &s
         }
     };
 
+    // A row with no parts has no bytes. That is what the pre-Rust implementation left
+    // behind: the file was recorded before parts became the storage unit, so the metadata
+    // survives and the content does not. Answering 200 with an empty body would look like a
+    // zero-byte file — a client would save an empty PNG and call it success — so say plainly
+    // that the content is gone.
+    if parts.is_empty() {
+        return Response::new((
+            StatusCode::GONE,
+            "This file has no stored content. It was uploaded before this deployment stored \
+             objects in parts, and its bytes are not available.",
+        ));
+    }
+
     let sources: Vec<crate::services::storage::ObjectPartSource> = parts
         .iter()
         .map(|part| crate::services::storage::ObjectPartSource {
