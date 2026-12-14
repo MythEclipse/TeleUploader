@@ -77,22 +77,23 @@ jobs:
       - name: Tests
         run: cargo test --all-targets
 
-      # The dashboard is its own npm package. `npm ci` needs a lockfile, and a package
-      # without one would silently resolve ranges.
+      # The dashboard's dependencies are at the repo root now: Inertia pages live in
+      # resources/js and Vite builds them from there, so there is one package.json and one
+      # lockfile instead of a nested web/ package.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install the dashboard's dependencies
-        run: npm --prefix web ci
+        run: npm ci
 
       - name: Dashboard typecheck
-        run: npm --prefix web run typecheck
+        run: npm run types:check
 
-      - name: Dashboard lint
-        run: npm --prefix web run lint
+      - name: Dashboard tests
+        run: npm test
 
   build-and-deploy:
     needs: gate
@@ -120,16 +121,16 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install the dashboard's dependencies
-        run: npm --prefix web ci
+        run: npm ci
 
-      # The SPA is built HERE, not in deploy.sh: the deploy step invokes
+      # The dashboard is built HERE, not in deploy.sh: the deploy step invokes
       # `./deploy.sh --no-build`, so a build inside deploy.sh would be dead code on the
       # only path that reaches production.
       - name: Build the dashboard
-        run: npm --prefix web run build
+        run: npm run build
 
       - name: Setup SSH key
         env:

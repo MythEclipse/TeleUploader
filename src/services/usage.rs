@@ -205,6 +205,36 @@ pub async fn search_objects(organization_id: Uuid, query: &str) -> Result<Vec<Va
     Ok(results)
 }
 
+/// The files shared on the public explorer: uploads that belong to no bucket.
+///
+/// A bucket-less row is a file uploaded through the public surface, which is exactly what
+/// the explorer lists. Newest first, and bounded — the page shows a list, not an export.
+pub async fn public_files() -> Result<Vec<Value>, String> {
+    let files = File::query()
+        .filter(File::bucket_id.is_null())
+        .filter(File::is_deleted.eq(false))
+        .order_by(File::created_at.desc())
+        .limit(200)
+        .get()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            json!({
+                "publicId": file.public_id,
+                "name": file.file_name,
+                "mimeType": file.mime_type,
+                "sizeBytes": file.size_bytes,
+                "createdAt": file.created_at.map(|t| crate::support::time::to_utc(t).to_rfc3339()),
+                // The public id IS the address; `/f/<id>` is the download route.
+                "downloadUrl": format!("/f/{}", file.public_id),
+            })
+        })
+        .collect())
+}
+
 /// The tenant's S3 keys, without their secrets.
 pub async fn list_credentials(organization_id: Uuid) -> Result<Vec<Value>, String> {
     let credentials = S3Credential::query()

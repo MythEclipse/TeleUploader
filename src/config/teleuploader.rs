@@ -70,8 +70,8 @@ pub struct TeleUploaderConfig {
     pub s3_default_region: String,
     pub proxy_s3_get: bool,
     pub s3_vhost_domains: Vec<String>,
-    /// Absolute path to the built SPA. Empty means "no SPA".
-    pub web_dist_path: String,
+    /// The name the shell and the document title render.
+    pub app_name: String,
 }
 
 impl TeleUploaderConfig {
@@ -227,7 +227,7 @@ impl TeleUploaderConfig {
             s3_default_region: non_empty("S3_DEFAULT_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
             proxy_s3_get: raw("PROXY_S3_GET").as_deref() != Some("false"),
             s3_vhost_domains,
-            web_dist_path: non_empty("WEB_DIST_PATH").unwrap_or_default(),
+            app_name: non_empty("APP_NAME").unwrap_or_else(|| "TeleUploader".to_owned()),
         })
     }
 }

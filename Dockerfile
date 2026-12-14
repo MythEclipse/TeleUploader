@@ -21,9 +21,9 @@
 #      starts. The binary selects on columns the journal introduces, so starting without
 #      them crash-loops the unit. This image ships database/sql/ but never runs the
 #      migrator — run it yourself, with the same environment the service gets.
-#   2. WEB_DIST_PATH. The dashboard is served only when this points at a directory
-#      containing index.html. The launcher in the systemd deploy sets it; a container
-#      must set it explicitly, or every SPA route 404s while /health answers 200.
+#   2. APP_BASE_PATH. The dashboard is Inertia: the framework resolves public/,
+#      resources/ and storage/ against this root. The launcher in the systemd deploy sets
+#      it; a container must set it explicitly, or every page 404s while /health answers 200.
 #   3. The S3 credential. `S3_ACCESS_KEY`/`S3_SECRET_KEY` seed the bootstrap
 #      organization's key on first use; without them the S3 surface answers 403.
 
@@ -46,15 +46,18 @@ COPY database ./database
 RUN cargo build --release --locked
 
 # ─── Dashboard ────────────────────────────────────────────────────────────────
+# The Inertia pages build from the repo root: resources/js is the entry and Vite writes
+# public/build. There is no nested web/ package any more.
 FROM node:24-bookworm-slim AS web
 
-WORKDIR /usr/src/app/web
+WORKDIR /usr/src/app
 
 # `ci` rather than `install`: it refuses to update the lockfile.
-COPY web/package.json web/package-lock.json ./
+COPY package.json package-lock.json ./
 RUN npm ci
 
-COPY web ./
+COPY resources ./resources
+COPY vite.config.ts tsconfig.json ./
 RUN npm run build
 
 # ─── Runtime ──────────────────────────────────────────────────────────────────
@@ -71,14 +74,17 @@ WORKDIR /opt/teleuploader
 
 COPY --from=builder /usr/src/app/target/release/teleuploader ./dist/teleuploader
 COPY --from=builder /usr/src/app/database/sql ./dist/sql
-COPY --from=web /usr/src/app/web/dist ./dist/web
+# The built assets go to public/, which is where the framework looks — not to a sibling
+# `web/` directory. `public/` is resolved against APP_BASE_PATH, so both must agree.
+COPY --from=web /usr/src/app/public ./public
 
 # The same launcher the systemd deploy writes, so the container and the unit start the
-# service the same way. It sets WEB_DIST_PATH because nothing else will.
+# service the same way. It sets APP_BASE_PATH because nothing else will: the framework
+# resolves public/, resources/ and storage/ against it.
 RUN printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
-    'export WEB_DIST_PATH="${WEB_DIST_PATH:-/opt/teleuploader/dist/web}"' \
+    'export APP_BASE_PATH="${APP_BASE_PATH:-/opt/teleuploader}"' \
     'exec /opt/teleuploader/dist/teleuploader "$@"' \
     > /opt/teleuploader/dist/bin-teleuploader \
     && chmod +x /opt/teleuploader/dist/bin-teleuploader

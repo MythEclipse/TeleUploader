@@ -13,17 +13,37 @@ history, and the release sections below are reconstructed from it.
   route groups, models, services and support modules in the Laravel-for-Rust layout rather
   than the TypeScript project's domain/application/infrastructure layers. Covers the S3
   surface (SigV4, buckets, objects, multipart), Telegram storage with the bot pool, Google
-  OAuth, server-side sessions, the `/api/v1` dashboard API and the stateless download links.
-* **rust:** the 75 vitest suites are ported as 127 Rust integration tests.
+  OAuth, server-side sessions and the stateless download links.
+* **rust:** the 75 vitest suites are ported as Rust integration tests.
+* **web:** the dashboard is Inertia + React, generated from the `laravel new --rust`
+  starter kit instead of hand-written. `resources/js/app.tsx` boots `createInertiaApp`,
+  `resources/views/app.html` is the single root view, and `src/http/middleware/handle_inertia_requests.rs`
+  shares `auth`, `flash`, `csrfToken` and `appName` with every page. Each route handler
+  renders a page component with its own props (`src/http/handlers/pages.rs`), so the server
+  decides what a page sees.
+* **web:** the public explorer reads its rows as a page prop (`usage::public_files`), which
+  is the bucket-less file listing the SPA used to fetch.
 
 ### Changed
 
 * **BREAKING:** the pnpm/moon monorepo is gone. The repository is one crate at the root
-  (`teleuploader`) plus an independent `web/` npm package, so there is one lockfile per
-  language and no workspace tool to run.
-* **web:** the dashboard speaks `/api/v1` over plain `fetch`. oRPC is removed rather than
-  ported — the Rust backend exposes one HTTP surface, and a single client did not justify a
-  second transport.
+  (`teleuploader`) with a single root `package.json` for the Inertia pages — no nested `web/`
+  package, no workspace tool to run.
+* **BREAKING:** the dashboard no longer has a JSON API. `src/http/web_api.rs` and
+  `src/http/handlers/spa.rs` are deleted: there is no `/api/v1` dispatcher and no static
+  SPA server, because Inertia visits return page objects. The remaining `/api/v1` routes are
+  the OAuth flow and session inspection, which a scripted client needs.
+* **BREAKING:** the pages live under a static `/app` prefix (`/app/login`,
+  `/app/{org}/dashboard`, `/app/{org}/b/{bucket}`). S3 path-style addressing owns the root
+  namespace, so a page at `/{orgSlug}/dashboard` was ambiguous with bucket `<orgSlug>` +
+  key `dashboard` and the router refused to register it.
+* **deploy:** the artefact is `public/build/` rather than `web/dist/`, and the launcher
+  exports `APP_BASE_PATH` (which the framework resolves `public/`, `resources/` and
+  `storage/` against) instead of `WEB_DIST_PATH`. The sentinel that gates a deploy is
+  `public/build/manifest.json` — Vite's own entry table, without which the root view cannot
+  resolve a single asset.
+* **web:** `WEB_DIST_PATH` is removed from the configuration, replaced by `APP_NAME`, which
+  the shell and the document title render.
 
 ### Fixed
 

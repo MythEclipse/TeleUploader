@@ -45,13 +45,16 @@
 # path against a scratch database and is wired into CI as its own job against a real
 # PostgreSQL service.
 #
-# The SPA. `web/dist/` ships the same way sql/ does: as a NAMED
-# SUBDIRECTORY (`$STAGE/web` → `$DIST_DIR/web`), installed whole and rolled back whole.
+# The dashboard. Inertia renders the pages and Vite builds them into `public/build/`,
+# which the framework serves as static files from `public/`. It ships the same way sql/
+# does: as a NAMED SUBDIRECTORY (`$STAGE/public` → `$DIST_DIR/public`), installed whole
+# and rolled back whole.
 # It is BUILT by CI, not here — this script is invoked as `./deploy.sh --no-build` from
 # deploy.yml, so the `if $DO_BUILD` block below never runs on the only path that reaches
 # production. Both the --check list and the remote preflight name the sentinel FILE
-# `web/dist/index.html`, never the directory, because `[ -e dir ]` is true for an
-# empty directory and a failed vite build leaves exactly that.
+# `public/build/manifest.json`, never the directory, because `[ -e dir ]` is true for an
+# empty directory and a failed vite build leaves exactly that. The manifest is Vite's own
+# entry table: without it the page template cannot resolve a single asset.
 #
 # Prerequisites:
 #   - SSH access to the VPS
@@ -133,22 +136,21 @@ if $DO_CHECK; then
   # in the old deploy), so the entry asserted a deployment step that did not exist. The
   # migrations now travel as database/sql/, which the migrator actually reads.
   #
-  # The SPA entry names web/dist/index.html, a SENTINEL FILE — never the bare
-  # `web/dist` directory. `[ -e dir ]` is true for an EMPTY directory, so a
+  # The dashboard entry names public/build/manifest.json, a SENTINEL FILE — never the
+  # bare `public/build` directory. `[ -e dir ]` is true for an EMPTY directory, so a
   # failed or never-run `vite build` would report green here and scp would ship an
-  # empty folder, which serves a white screen at `/` with a 200 HTML response.
+  # empty folder, which serves a page whose assets all 404.
   # Same convention as database/sql/0001_baseline.sql.
   #
   # Every path here is repo-root-relative and fully qualified. P1 moved the API
   # build output to a subdirectory while this script still read the root dist/, and
-  # the root leftover was shipped in total silence; `web/dist` must never be
-  # shortened to `dist`.
+  # the root leftover was shipped in total silence.
   # package.json and its lockfile were listed here but never shipped anywhere: the
-  # deployed artefact is the binary plus sql/ plus web/, and the VPS runs a
+  # deployed artefact is the binary plus sql/ plus public/, and the VPS runs a
   # pre-bundled file. Asserting them here said "these ship" about two files that
   # do not. (The version those files carry is now baked into the bundle at build
   # time by scripts/build.mjs, so /health no longer depends on a manifest on disk.)
-  for f in target/release/teleuploader database/sql/0001_baseline.sql web/dist/index.html; do
+  for f in target/release/teleuploader database/sql/0001_baseline.sql public/build/manifest.json; do
     [ -e "$f" ] && echo "  ✓ $f" || echo "  ✗ $f (missing)"
   done
   echo ""
@@ -213,11 +215,11 @@ else
   ok "Binary is newer than every source file"
 fi
 
-# The SPA is built by CI, never here, but assert the sentinel FILE anyway so a deploy run
-# locally with a full build still refuses to ship a half-built dashboard. The sentinel is
-# a FILE, not the directory: `[ -d web/dist ]` is true for an empty folder, which is
-# exactly what a failed `vite build` leaves behind.
-[ -f web/dist/index.html ] || die "web/dist/index.html not found — build the dashboard first (npm --prefix web run build)"
+# The dashboard is built by CI, never here, but assert the sentinel FILE anyway so a
+# deploy run locally with a full build still refuses to ship a half-built dashboard. The
+# sentinel is a FILE, not the directory: `[ -d public/build ]` is true for an empty
+# folder, which is exactly what a failed `vite build` leaves behind.
+[ -f public/build/manifest.json ] || die "public/build/manifest.json not found — build the dashboard first (npm run build)"
 
 # ── 3. Stage on the VPS ───────────────────────────────────────────────────────
 log "Staging build at ${STAGE_REMOTE}..."
@@ -232,20 +234,19 @@ scp $SSH_OPTS target/release/teleuploader "${SSH_DEST}:${STAGE_REMOTE}/teleuploa
 # atomic unit.
 scp -r $SSH_OPTS database/sql "${SSH_DEST}:${STAGE_REMOTE}/sql" > /dev/null || die "scp of database/sql failed"
 
-# The SPA build is shipped as a NAMED SUBDIRECTORY `$STAGE/web`, never flattened into
-# `$STAGE` root. The install loop below globs `"$STAGE"/*.js`; dumping Vite's hashed
-# chunks (index-<hash>.js) into the stage root would sweep them into $DIST_DIR's top
-# level, where the per-file install would place them, and where restore() — which
-# copies files that exist in $PREV and never prunes — would leave them behind
-# permanently: the restored binary would be correctly OLD while a hashed asset from the
-# NEW release was still sitting beside it.
+# The dashboard build is shipped as a NAMED SUBDIRECTORY `$STAGE/public`, never flattened
+# into `$STAGE` root. The install loop below globs `"$STAGE"/*.js`; dumping Vite's hashed
+# chunks (app-<hash>.js) into the stage root would sweep them into $DIST_DIR's top level,
+# where the per-file install would place them, and where restore() — which copies files
+# that exist in $PREV and never prunes — would leave them behind permanently: the restored
+# binary would be correctly OLD while a hashed asset from the NEW release was still sitting
+# beside it.
 #
-# The explicit destination `${STAGE_REMOTE}/web` (rather than letting scp infer the
-# name) removes the other root-dist/ vs subdirectory confusion class entirely:
-# the source is the literal path `web/dist` and the destination is the literal
-# path `$STAGE/web`.
-scp -r $SSH_OPTS web/dist "${SSH_DEST}:${STAGE_REMOTE}/web" > /dev/null || die "scp of SPA dist/ failed"
-ok "Binary + migration SQL + SPA dist/ shipped"
+# The explicit destination `${STAGE_REMOTE}/public` (rather than letting scp infer the
+# name) removes the other root-vs-subdirectory confusion class entirely: the source is the
+# literal path `public` and the destination is the literal path `$STAGE/public`.
+scp -r $SSH_OPTS public "${SSH_DEST}:${STAGE_REMOTE}/public" > /dev/null || die "scp of public/ failed"
+ok "Binary + migration SQL + dashboard assets shipped"
 
 # ── 4. Install + restart + verify (runs on the VPS) ───────────────────────────
 # Fed through stdin so the whole remote transaction — atomic install, restart,
@@ -266,10 +267,9 @@ boom() { echo "[deploy] ERROR: $*" >&2; exit 1; }
 # SQL without this folder, and otherwise that is discovered only after the new binary is
 # already on disk.
 [ -f "$STAGE/sql/0001_baseline.sql" ] || boom "staged sql/0001_baseline.sql not found in $STAGE — migrations would be a no-op"
-# Same sentinel-file rule as the local --check: an empty staged web/ would serve a
-# white screen at `/` with a 200 HTML response, so fail HERE rather than after the
-# new bundle is already on disk.
-[ -f "$STAGE/web/index.html" ] || boom "staged web/index.html not found in $STAGE — the SPA would ship as an empty directory"
+# Same sentinel-file rule as the local --check: an empty staged public/ would serve a page
+# whose assets all 404, so fail HERE rather than after the new bundle is already on disk.
+[ -f "$STAGE/public/build/manifest.json" ] || boom "staged public/build/manifest.json not found in $STAGE — the dashboard would ship without its assets"
 command -v systemctl > /dev/null 2>&1 || boom "systemctl not found"
 command -v curl > /dev/null 2>&1 || boom "curl not found"
 # The migration runs under bws-exec because the binary requires DATABASE_URL and the rest, and systemd
@@ -347,23 +347,21 @@ restore() {
     say "removed sql/ (previous release shipped no migrations folder)"
   fi
 
-  # The SPA directory must roll back with the binary, and the revert must be
-  # UNCONDITIONAL — the identical trap that already bit sql/ above, and the
-  # first P4 deploy is exactly the case that fires it: release N-1 shipped no web/,
-  # so guarding on `[ -d "$PREV/web" ]` would skip the branch and leave the NEW SPA
-  # serving next to the OLD binary.
+  # The dashboard assets must roll back with the binary, and the revert must be
+  # UNCONDITIONAL — the identical trap that already bit sql/ above: release N-1 may have
+  # shipped no public/, so guarding on `[ -d "$PREV/public" ]` would skip the branch and
+  # leave the NEW dashboard serving next to the OLD binary.
   #
-  # BOTH branches run. Restore the previous folder when there was one; otherwise
-  # REMOVE the new one. The removal branch is what makes the first P4 deploy leave
-  # the previous release exactly as it was.
-  if [ -d "$PREV/web" ]; then
-    as_root rm -rf "$DIST_DIR/web"
-    as_root cp -a "$PREV/web" "$DIST_DIR/web.restore"
-    as_root mv -f "$DIST_DIR/web.restore" "$DIST_DIR/web"
-    say "restored previous web/ SPA"
+  # BOTH branches run. Restore the previous folder when there was one; otherwise REMOVE
+  # the new one.
+  if [ -d "$PREV/public" ]; then
+    as_root rm -rf "$APP_ROOT/public"
+    as_root cp -a "$PREV/public" "$APP_ROOT/public.restore"
+    as_root mv -f "$APP_ROOT/public.restore" "$APP_ROOT/public"
+    say "restored previous public/ dashboard assets"
   else
-    as_root rm -rf "$DIST_DIR/web"
-    say "removed web/ (previous release shipped no SPA directory)"
+    as_root rm -rf "$APP_ROOT/public"
+    say "removed public/ (previous release shipped no dashboard)"
   fi
   # The launcher lives OUTSIDE $DIST_DIR ($APP_ROOT/bin/teleuploader), so the generic loop
   # above never sees it — that loop iterates $PREV, which is a copy of $DIST_DIR. Without
@@ -453,7 +451,7 @@ say "installed teleuploader"
 # That means the unit file does not have to change — the switch from Node to Rust lives
 # entirely inside the artefact this deploy owns.
 #
-# WEB_DIST_PATH is set HERE rather than exported by this script: bws-exec builds the child
+# APP_BASE_PATH is set HERE rather than exported by this script: bws-exec builds the child
 # environment from the secret store and never sees a variable this shell exported, so an
 # export is not how a variable reaches the process.
 # The launcher lives at $APP_ROOT/bin/teleuploader, where APP_ROOT is DIST_DIR's parent —
@@ -467,17 +465,20 @@ cat > "/tmp/teleuploader-launcher" <<LAUNCHER
 # the next deploy overwrites it.
 #
 # The systemd unit execs this path, so this file decides which implementation runs.
-# It sets WEB_DIST_PATH because the process environment is assembled by bws-exec from
-# the secret store, and a variable exported in the deploy shell never reaches it.
+#
+# It sets APP_BASE_PATH because the process environment is assembled by bws-exec from the
+# secret store, and a variable exported in the deploy shell never reaches it. The framework
+# resolves public/, resources/ and storage/ against that root, so it must point at the
+# directory that holds dist/ — not at dist/ itself, which holds no public/.
 set -eu
-export WEB_DIST_PATH="\${WEB_DIST_PATH:-$DIST_DIR/web}"
+export APP_BASE_PATH="\${APP_BASE_PATH:-$APP_ROOT}"
 exec "$DIST_DIR/teleuploader" "\$@"
 LAUNCHER
 as_root cp "/tmp/teleuploader-launcher" "$APP_ROOT/bin/teleuploader.new"
 as_root chmod +x "$APP_ROOT/bin/teleuploader.new"
 as_root mv -f "$APP_ROOT/bin/teleuploader.new" "$APP_ROOT/bin/teleuploader"
 rm -f "/tmp/teleuploader-launcher"
-say "installed bin/teleuploader launcher (execs the Rust binary, sets WEB_DIST_PATH)"
+say "installed bin/teleuploader launcher (execs the Rust binary, sets APP_BASE_PATH)"
 
 # The migration SQL is swapped in as a whole directory for the same reason: a half-copied
 # set would make the migrator apply a truncated journal.
@@ -492,45 +493,30 @@ if [ -d "$STAGE/sql" ]; then
   say "installed sql/ migrations"
 fi
 
-# The SPA is swapped in as a whole directory, for the same reason sql/ is: a
-# half-copied asset tree would serve a mixture of two releases' hashed chunks.
-# `mv` on a directory is atomic within a filesystem, same as the JS per-file
-# renames above. Installed BEFORE the migration and BEFORE the restart, so the unit
-# never restarts into a state where it would serve a half-installed SPA.
-if [ -d "$STAGE/web" ]; then
-  as_root rm -rf "$DIST_DIR/web.old"
-  if [ -d "$DIST_DIR/web" ]; then
-    as_root mv -f "$DIST_DIR/web" "$DIST_DIR/web.old"
+# The dashboard assets are swapped in as a whole directory, for the same reason sql/ is:
+# a half-copied asset tree would serve a mixture of two releases' hashed chunks. `mv` on a
+# directory is atomic within a filesystem. Installed BEFORE the migration and BEFORE the
+# restart, so the unit never restarts into a state where it would serve a half-installed
+# dashboard.
+#
+# The destination is `$APP_ROOT/public`, not `$DIST_DIR/public`: the framework resolves
+# `public/` against APP_BASE_PATH, which the launcher sets to $APP_ROOT.
+if [ -d "$STAGE/public" ]; then
+  as_root rm -rf "$APP_ROOT/public.old"
+  if [ -d "$APP_ROOT/public" ]; then
+    as_root mv -f "$APP_ROOT/public" "$APP_ROOT/public.old"
   fi
-  as_root cp -a "$STAGE/web" "$DIST_DIR/web.new"
-  as_root mv -f "$DIST_DIR/web.new" "$DIST_DIR/web"
-  as_root rm -rf "$DIST_DIR/web.old"
-  say "installed web/ SPA"
-
-  # TELL THE RUNNING PROCESS WHERE THE SPA IS.
-  #
-  # Installing the SPA is necessary but not sufficient: `spa-controller` reads
-  # `WEB_DIST_PATH`, and `resolveSpaRoot()` returns null when it is unset — every
-  # SPA route then falls through to the pre-P4 404 while the deploy still reports
-  # success. `grep -rn WEB_DIST_PATH` across deploy.sh, .github/ and
-  # docker-compose.yml returned NOTHING, so a deploy could ship web/dist,
-  # install it here, restart, and serve 404 at `/` with every shipping assertion
-  # still green.
-  #
-  # Exported AFTER the install above and BEFORE the restart, so the unit never
-  # starts pointed at a directory that is not there yet. `$DIST_DIR` is exactly
-  # where the `mv` above put it.
-  # The launcher above already sets WEB_DIST_PATH for the unit. This variable exists so
-  # the probes below know whether a SPA was installed in THIS release; it is not how the
-  # variable reaches the process.
-  WEB_DIST_PATH="$DIST_DIR/web"
-  say "WEB_DIST_PATH=$WEB_DIST_PATH (set by the launcher)"
+  as_root cp -a "$STAGE/public" "$APP_ROOT/public.new"
+  as_root mv -f "$APP_ROOT/public.new" "$APP_ROOT/public"
+  as_root rm -rf "$APP_ROOT/public.old"
+  say "installed public/ dashboard assets"
+  PUBLIC_INSTALLED=1
 else
-  # No SPA in this release. The launcher still defaults to $DIST_DIR/web, which does not
-  # exist, and the server treats a missing path as "no dashboard" — the documented
+  # No dashboard in this release. The launcher still sets APP_BASE_PATH, and a missing
+  # public/ simply means the framework serves no static file — the documented
   # backend-only deployment.
-  WEB_DIST_PATH=""
-  say "no web/ in this release — backend-only"
+  PUBLIC_INSTALLED=0
+  say "no public/ in this release — backend-only"
 fi
 
 # ── Apply migrations (P5) ───────────────────────────────────────────────────
@@ -687,30 +673,30 @@ if [ -n "$port" ]; then
   # `/` was reported as a SUCCESSFUL deploy — which is exactly the P4 shipping
   # failure this probe exists to catch.
   #
-  # Only run when a SPA was actually installed. On a backend-only release
-  # WEB_DIST_PATH is empty and 404 at `/` is the CORRECT pre-P4 answer, so
-  # demanding 200 there would fail every backend-only deploy.
-  if [ -n "$WEB_DIST_PATH" ]; then
+  # Only run when a dashboard was actually installed. On a backend-only release there is
+  # no public/ and 404 at `/` is the correct answer, so demanding 200 there would fail
+  # every backend-only deploy.
+  if [ "$PUBLIC_INSTALLED" = "1" ]; then
     root_url="http://127.0.0.1:${port}/"
     say "site root probe $root_url"
 
     # PROVE THE UNIT CAN SEE IT, not just this shell.
     #
-    # The launcher sets WEB_DIST_PATH with an `export`, so the exec'd binary inherits it and
-    # it appears in /proc/<pid>/environ. Reading that is what proves the SPA path actually
+    # The launcher sets APP_BASE_PATH with an `export`, so the exec'd binary inherits it and
+    # it appears in /proc/<pid>/environ. Reading that is what proves the base path actually
     # reached the process: a curl of `/` cannot tell the difference between a correct path
     # and a missing one when both answer, and this check catches the case where the launcher
     # and the install disagree.
-    say "checking the unit's environment carries WEB_DIST_PATH"
+    say "checking the unit's environment carries APP_BASE_PATH"
     # `$unit_env` was read through as_root above; reuse it rather than opening
     # /proc/<pid>/environ again, which a plain redirect cannot do across users.
     if [ -z "$unit_env" ]; then
       say "NOTE: could not read the unit's environment (permissions) — relying on the HTTP probe alone"
-    elif printf '%s\n' "$unit_env" | grep -qx "WEB_DIST_PATH=${WEB_DIST_PATH}"; then
-      say "unit environment carries WEB_DIST_PATH (matches this release)"
+    elif printf '%s\n' "$unit_env" | grep -qx "APP_BASE_PATH=${APP_ROOT}"; then
+      say "unit environment carries APP_BASE_PATH (matches this release)"
     else
-      say "unit environment does NOT carry WEB_DIST_PATH=${WEB_DIST_PATH}"
-      boom "the running unit has no WEB_DIST_PATH=${WEB_DIST_PATH}, so the dashboard would 404 at / after a SUCCESSFUL deploy. The launcher in bin/teleuploader is what sets it; check that the unit execs $APP_ROOT/bin/teleuploader and that this deploy wrote the launcher."
+      say "unit environment does NOT carry APP_BASE_PATH=${APP_ROOT}"
+      boom "the running unit has no APP_BASE_PATH=${APP_ROOT}, so the framework would not find public/ and the dashboard would 404 at / after a SUCCESSFUL deploy. The launcher in bin/teleuploader is what sets it; check that the unit execs $APP_ROOT/bin/teleuploader and that this deploy wrote the launcher."
     fi
 
     # -w writes the status and content-type AFTER the body, so both are captured
@@ -722,11 +708,11 @@ if [ -n "$port" ]; then
       || boom "site root probe failed: $root_url did not answer 200 with Host: $probe_host"
     case "$root_meta" in
       200*text/html*) say "site root: $root_meta" ;;
-      *) boom "site root probe got '$root_meta', expected 200 with text/html — the SPA is installed but WEB_DIST_PATH is not reaching the unit" ;;
+      *) boom "site root probe got '$root_meta', expected 200 with text/html — the dashboard is installed but APP_BASE_PATH is not reaching the unit" ;;
     esac
     rm -f /tmp/teleuploader-root-probe.body
   else
-    say "site root probe skipped — no web/ in this release (backend-only)"
+    say "site root probe skipped — no public/ in this release (backend-only)"
   fi
 else
   # A missing socket means the process is up but nothing is listening — the service did

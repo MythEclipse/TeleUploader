@@ -1,12 +1,11 @@
 //! The `api` route group.
 //!
-//! Order is load-bearing and comes straight from `presentation/http/app.ts`. Hono matched in
-//! registration order, and two orderings there are decisions rather than accidents:
+//! This holds the machine-facing endpoints only: the OAuth flow and the session
+//! inspection. The dashboard is not here — its pages render through Inertia in
+//! `routes/web.rs`, so there is no JSON API for a browser to call.
 //!
-//! * `/api/v1/*` is one dispatcher, registered before the SPA fallback, so a dashboard path
-//!   can never be answered with `index.html`.
-//! * The S3 catch-all is registered from `web::routes` as the final route, so it cannot
-//!   shadow anything.
+//! The `api` group runs no CSRF protection, which is correct for a caller that carries a
+//! token rather than a session cookie.
 
 use laravel::routing::Router;
 
@@ -27,6 +26,9 @@ pub fn routes(route: &mut Router) {
     route.get("/v1/auth/session", handlers::auth::session);
     route.post("/v1/auth/logout", handlers::auth::logout);
 
-    // The dashboard's JSON API. One dispatcher, for the reasons in `web_api`.
-    route.any("/v1/{*path}", handlers::web_api::dispatch);
+    // There is no dashboard JSON API. The pages are rendered by `routes/web.rs`, and the
+    // only remaining `/api/v1` routes are the ones the OAuth flow and a scripted client
+    // need: the sign-in halves and the session inspection.
+    //
+    // `/api/v1/files/public` is gone with the SPA — the public listing is a page prop now.
 }

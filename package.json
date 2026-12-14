@@ -1,24 +1,44 @@
 {
-  "name": "teleuploader",
-  "version": "2.0.15",
-  "private": true,
-  "description": "TeleUploader — an S3-compatible object store backed by Telegram. The backend is a Rust crate at the repository root; web/ is the dashboard SPA, an independent npm package.",
-  "scripts": {
-    "build": "cargo build --release",
-    "test": "cargo test",
-    "lint": "cargo clippy --all-targets -- -D warnings",
-    "format": "cargo fmt",
-    "typecheck": "cargo check --all-targets",
-    "web:install": "npm --prefix web install",
-    "web:dev": "npm --prefix web run dev",
-    "web:build": "npm --prefix web run build",
-    "web:typecheck": "npm --prefix web run typecheck",
-    "web:lint": "npm --prefix web run lint",
-    "web:test": "npm --prefix web run test",
-    "bump": "node scripts/bump-version.mjs",
-    "prepare": "if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then lefthook install --reset-hooks-path; fi"
-  },
-  "devDependencies": {
-    "lefthook": "^2.3.2"
-  }
+    "name": "teleuploader",
+    "version": "2.0.15",
+    "private": true,
+    "type": "module",
+    "description": "TeleUploader — an S3-compatible object store backed by Telegram. One Rust crate at the repository root, with its Inertia pages built by Vite from resources/js.",
+    "scripts": {
+        "dev": "concurrently --kill-others --names server,vite --prefix-colors blue,magenta \"npm run dev:server\" \"npm run dev:vite\"",
+        "dev:server": "nodemon --watch src --watch database/migrations --watch Cargo.toml --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run\"",
+        "dev:vite": "vite",
+        "build": "vite build",
+        "types:check": "tsc --noEmit",
+        "test": "bun test resources/js",
+        "bump": "node scripts/bump-version.mjs",
+        "prepare": "if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then lefthook install --reset-hooks-path; fi"
+    },
+    "dependencies": {
+        "@inertiajs/react": "^3.8.0",
+        "@inertiajs/vite": "^3.8.0",
+        "@tailwindcss/vite": "^4.3.5",
+        "@tanstack/react-store": "^0.9.3",
+        "@tanstack/store": "^0.9.3",
+        "@types/react": "^19.3.3",
+        "@types/react-dom": "^19.3.0",
+        "@ui-sdk/core": "0.1.0-beta.25",
+        "@ui-sdk/react": "0.1.0-beta.25",
+        "@vitejs/plugin-react": "^6.3.1",
+        "lucide-react": "^1.89.0",
+        "react": "^19.3.0",
+        "react-dom": "^19.3.0",
+        "tailwindcss": "^4.3.5",
+        "tw-animate-css": "^1.4.0",
+        "typescript": "^5.9.3",
+        "vite": "^8.4.2"
+    },
+    "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "@types/node": "^22.13.5",
+        "concurrently": "^10.0.6",
+        "laravel-vite-plugin": "^3.2.0",
+        "lefthook": "^2.3.2",
+        "nodemon": "3.1.11"
+    }
 }

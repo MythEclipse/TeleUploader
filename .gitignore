@@ -15,6 +15,12 @@ dist
 # code coverage
 coverage
 *.lcov
+
+# The Vite build for the Inertia pages. CI builds it (`npm run build`) and deploy.sh
+# ships `public/`, so the artefacts are never committed — but the directory itself must
+# exist in a checkout, because the framework resolves `public/` against APP_BASE_PATH.
+public/build
+public/hot
 .env
 graphify-out/
 # logs

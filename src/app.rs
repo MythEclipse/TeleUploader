@@ -1,9 +1,11 @@
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
+use laravel::inertia;
 use laravel::prelude::*;
 use std::time::Duration;
 
 use crate::config::TeleUploaderConfig;
+use crate::http::middleware::HandleInertiaRequests;
 use crate::routes;
 use crate::services::telegram::BotPool;
 
@@ -61,6 +63,14 @@ pub fn configure() -> ApplicationBuilder {
                 .config
                 .clone()
                 .expect("TeleUploaderSection must load TeleUploaderConfig");
+
+            // Inertia, on the `web` group. This is what makes a page a server-rendered
+            // component rather than a JSON fetch: the middleware shares the auth props every
+            // page needs, answers an Inertia visit with a page object instead of a document,
+            // and renders a framework error as the Error page.
+            middleware.web(|web| {
+                web.append(inertia::middleware(HandleInertiaRequests));
+            });
 
             middleware.trust_proxies(["127.0.0.1", "::1"]);
 

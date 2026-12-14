@@ -1,31 +1,51 @@
-//! The `web` route group: the dashboard, the public download links, and `/health`.
+//! The `web` route group: the dashboard pages and the public download links.
 //!
-//! The S3 surface lives in its own group (`routes/s3.rs`) rather than here, because this
-//! group runs `PreventRequestForgery` and every S3 write is a non-GET request that carries a
-//! signature instead of a CSRF token. Keeping S3 out of this group is what makes writes work
-//! at all.
+//! These routes render Inertia pages, so each handler answers with the page component and
+//! the props that component needs. There is no JSON API behind the dashboard and no
+//! client-side router: Inertia's own navigation handles a click, and the server decides
+//! what each page sees.
 //!
-//! Order within the group still matters: `/assets/…` and `/f/…` are declared before the
-//! history fallback, so a build artifact or a download link is never answered with
-//! `index.html`.
+//! ## Why every page lives under `/app`
+//!
+//! S3 path-style addressing owns the root namespace: `/{bucket}` is a bucket and
+//! `/{bucket}/{key…}` is an object, matched by the catch-all in `routes/s3.rs`. A page at
+//! `/{orgSlug}/dashboard` would therefore be ambiguous with bucket `<orgSlug>`, key
+//! `dashboard` — and the router refuses to register it at all ("Insertion failed due to
+//! conflict with previously registered route"). That is the router being right: the two
+//! URL spaces genuinely overlap. A static `/app` prefix separates them for good, so a page
+//! can never be parsed as an object and an object can never be parsed as a page.
+//!
+//! The S3 surface is also not in this group for a second reason: this group runs
+//! `PreventRequestForgery`, and every S3 write is a non-GET request that carries a SigV4
+//! signature instead of a CSRF token.
+//!
+//! Order within the group still matters: `/f/{id}` is declared before the fallback, so a
+//! download link is never answered with a page.
 
-use laravel::routing::Router;
+use laravel::prelude::*;
 
 use crate::http::handlers;
 
 pub fn routes(route: &mut Router) {
     // The bare health endpoint, at `/health`, with no `/api` prefix. The deploy probes this
     // path and a monitor polls it; registering it in the `api` group would serve it at
-    // `/api/health` only, and the probe would read the SPA fallback or the S3 catch-all
-    // instead of a health report.
+    // `/api/health` only, and the probe would read a page instead of a health report.
     route.get("/health", handlers::health::health);
 
-    // The dashboard SPA. Its history fallback must come before the catch-all, or a deep
-    // link would be parsed as an S3 bucket.
-    route.get("/", handlers::spa::index);
-    route.get("/assets/{*path}", handlers::spa::asset);
-    route.fallback(handlers::spa::fallback);
+    // The public home: the file explorer, open to anyone.
+    route.get("/", handlers::pages::home);
 
-    // Public download links: `/f/<public_id>` and `/f/<token>.<ext>`.
+    // Sign-in.
+    route.get("/app/login", handlers::pages::login);
+
+    // The signed-in workspace pages, under the static `/app` prefix that keeps them out of
+    // the S3 namespace.
+    route.get("/app/{orgSlug}/dashboard", handlers::pages::dashboard);
+    route.get("/app/{orgSlug}/b/{bucketName}", handlers::pages::bucket);
+
+    // Public download links: `/f/<public_id>` and `/f/<token>.<ext>`. Static prefix, so it
+    // cannot collide with a bucket name.
     route.get("/f/{id}", handlers::download::show);
+
+    route.fallback(async || laravel::abort(404));
 }

@@ -68,7 +68,9 @@ ENVIRONMENT (optional):
     GOOGLE_CLIENT_SECRET
     S3_ACCESS_KEY             S3 credential for the bootstrap organization
     S3_SECRET_KEY
-    WEB_DIST_PATH             Absolute path to the built dashboard; unset serves no SPA
+    WEB_DIST_PATH             Removed — the dashboard is Inertia, served from public/
+    APP_BASE_PATH             Root the framework resolves public/, resources/ and storage/ from
+    APP_NAME                  Name the shell and the document title render
     STATELESS_LINK_MAX_BYTES  Ceiling for a database-free download link (0 disables)
 ",
         version = env!("CARGO_PKG_VERSION")
