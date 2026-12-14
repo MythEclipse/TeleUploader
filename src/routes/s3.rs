@@ -39,6 +39,21 @@ use crate::http::handlers;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub fn routes(route: &mut Router) {
+    // THE BUILD OUTPUT IS SERVED FROM ITS OWN ROUTE, BEFORE THE CATCH-ALL.
+    //
+    // `any("/{*path}")` matches every path, and a matched route always wins over the
+    // framework's static file serving — which only runs for a request no route matched at
+    // all. So `GET /build/assets/app-<hash>.js` was captured here, parsed as bucket `build`,
+    // and answered with S3 XML `AccessDenied`. The page loaded with every script and
+    // stylesheet refused, so nothing rendered — while `/health` stayed green, because a
+    // health check never loads an asset.
+    //
+    // Registering `/build/{*path}` first is what gives the assets a turn. It is a real route
+    // rather than a fallback because the framework's fallback only handles GET and HEAD, and
+    // this surface needs every method; being registered earlier is enough, since the router
+    // matches in registration order.
+    route.get("/build/{*path}", handlers::assets::build);
+
     // A BODY LIMIT THAT MATCHES THE PROTOCOL.
     //
     // The framework's default LimitBody is 2 MB, so every UploadPart above 2 MB was answered

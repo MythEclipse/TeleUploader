@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod disposition;
 pub mod encoding;
 pub mod file_sink;
+pub mod paths;
 pub mod range;
 pub mod s3_signing;
 pub mod slug;

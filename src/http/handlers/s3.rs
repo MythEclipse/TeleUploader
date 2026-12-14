@@ -18,6 +18,12 @@ use crate::services::telegram::BotPool;
 ///
 /// The router captures the whole path as `{*path}`; the handler re-reads it from the URI
 /// because the S3 surface needs the undecoded form to verify the signature.
+///
+/// ## The build output is not here
+///
+/// `/{*path}` matches every path, which would otherwise capture `GET /build/assets/app-…`
+/// and answer it as bucket `build`. `/build/{*path}` is registered before this catch-all
+/// (`routes/s3.rs`) so the dashboard's assets reach `handlers::assets` instead.
 pub async fn dispatch(config: Inject<TeleUploaderConfig>, pool: Inject<BotPool>, request: Request) -> Response {
     s3::handle_s3(config, pool, request, None).await
 }
