@@ -32,8 +32,9 @@ pub fn routes(route: &mut Router) {
     // `/api/health` only, and the probe would read a page instead of a health report.
     route.get("/health", handlers::health::health);
 
-    // The public home: the file explorer, open to anyone.
-    route.get("/", handlers::pages::home);
+    // The public home: the file explorer, open to anyone. A signed request on this path is
+    // S3's ListBuckets and `root` hands it to the S3 handler instead of rendering the page.
+    route.get("/", handlers::pages::root);
 
     // The public uploader, on a page of its own.
     //

@@ -154,16 +154,23 @@ pub fn decode_uri_component_safe(value: &str) -> Option<String> {
     Some(decoded)
 }
 
-/// Normalizes a URI the way SigV4 requires: decode, then drop `.` and `..` segments.
+/// Normalizes a URI the way SigV4 requires: decode, drop `.` and `..` segments, then encode
+/// every remaining segment again.
 ///
 /// Empty segments are preserved because the SDK signs them.
+///
+/// The re-encoding is what makes a key with a space or any other non-unreserved character
+/// verify: a client signs the URI-encoded path (`/b/a%20b`), and the canonical request must
+/// carry exactly that form. Decoding without re-encoding left a literal space in the
+/// canonical URI, so every signature for a key containing one was refused with
+/// `SignatureDoesNotMatch`.
 pub fn normalize_uri(uri: &str) -> Option<String> {
     if uri.is_empty() {
         return Some("/".to_owned());
     }
 
     let decoded = decode_uri_component_safe(uri)?;
-    let mut result: Vec<&str> = Vec::new();
+    let mut result: Vec<String> = Vec::new();
 
     for segment in decoded.split('/') {
         match segment {
@@ -171,7 +178,7 @@ pub fn normalize_uri(uri: &str) -> Option<String> {
             ".." => {
                 result.pop();
             }
-            other => result.push(other),
+            other => result.push(aws_encode(other)),
         }
     }
 
@@ -674,6 +681,19 @@ mod tests {
         assert_eq!(normalize_uri("/a/./b/../c").as_deref(), Some("/a/c"));
         assert_eq!(normalize_uri("/a//b/").as_deref(), Some("/a//b/"));
         assert_eq!(normalize_uri("").as_deref(), Some("/"));
+    }
+
+    /// The canonical URI carries the encoded path, not the decoded one.
+    ///
+    /// A client signs `/b/a%20b`; decoding without re-encoding produced a canonical URI with
+    /// a literal space and every signature for such a key was refused.
+    #[test]
+    fn normalize_encodes_a_segment_that_was_percent_escaped() {
+        assert_eq!(normalize_uri("/b/a%20b").as_deref(), Some("/b/a%20b"));
+        assert_eq!(normalize_uri("/b/a b").as_deref(), Some("/b/a%20b"));
+        assert_eq!(normalize_uri("/b/caf%C3%A9.txt").as_deref(), Some("/b/caf%C3%A9.txt"));
+        // The slash between segments stays a separator, never `%2F`.
+        assert_eq!(normalize_uri("/b/dir/a%20b.txt").as_deref(), Some("/b/dir/a%20b.txt"));
     }
 
     #[test]

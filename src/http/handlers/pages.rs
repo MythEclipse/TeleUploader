@@ -77,6 +77,27 @@ pub async fn home(request: Request) -> laravel::Result<Page> {
     ))
 }
 
+/// `GET /` — the S3 service endpoint when the request is signed, the public file explorer
+/// otherwise.
+///
+/// S3's service-level ListBuckets is `GET /`, the same path the dashboard's entry point
+/// uses. [`carries_s3_signature`](crate::http::s3::carries_s3_signature) tells the two
+/// apart: a request carrying a SigV4 signature — the `Authorization` header form or a
+/// presigned `X-Amz-Signature` query — is the S3 handler's, anything else is the page.
+/// Without this the page route won, so `list_buckets` parsed the explorer's HTML and
+/// reported a 500 (aws-cli) or an XML parse error (rclone).
+pub async fn root(
+    config: Inject<TeleUploaderConfig>,
+    pool: Inject<crate::services::telegram::BotPool>,
+    request: Request,
+) -> Response {
+    if crate::http::s3::carries_s3_signature(&request) {
+        return crate::http::handlers::s3::dispatch(config, pool, request).await;
+    }
+
+    home(request).await.into_response()
+}
+
 /// `GET /upload` — the public uploader on a page of its own.
 ///
 /// The same component the explorer embeds, given a URL. The uploader is public — no session,
