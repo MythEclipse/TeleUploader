@@ -88,6 +88,16 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **s3:** a signed `GET /` reaches ListBuckets again. The explorer page owns `/`, and
+  `carries_s3_signature` existed to tell the two apart but nothing called it, so a signed
+  `GET /` parsed the explorer's HTML: aws-cli reported the `list_buckets` call as a 500 and
+  rclone failed with an XML parse error. `pages::root` now hands a request carrying an
+  `Authorization: AWS4-HMAC-SHA256` header or a presigned `X-Amz-Signature` query to the S3
+  handler and renders the page for everything else.
+* **s3:** the canonical URI is percent-encoded after dot-segment normalization.
+  `normalize_uri` decoded the path and never re-encoded it, so a key with a space — signed
+  by the client as `/b/a%20b` — canonicalized to `/b/a b` and the request was refused with
+  `SignatureDoesNotMatch`. Every unchanged segment is re-encoded with `aws_encode`.
 * **s3:** an object key keeps its empty segments and its trailing slash. `parse_s3_path`
   filtered out every empty path segment, so `PUT /bucket/a//b` addressed the key `a/b` and
   overwrote a different object, and a folder marker written as `PUT /bucket/dir/` was stored
