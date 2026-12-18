@@ -315,7 +315,7 @@ if [ -f "$APP_ROOT/bin/teleuploader" ]; then
   say "backed up the launcher to $PREV_LAUNCHER"
 fi
 if [ -d "$DIST_DIR" ]; then
-  rm -rf "$PREV"
+  as_root rm -rf "$PREV"
   as_root cp -a "$DIST_DIR" "$PREV"
   say "backed up current dist to $PREV"
 fi
