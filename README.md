@@ -3,6 +3,8 @@
 An S3-compatible object store backed by Telegram, with a web dashboard for browsing
 buckets, sharing files and issuing access keys.
 
+**Live:** <https://upload.asepharyana.my.id>
+
 One Rust crate at the repository root. The dashboard is Inertia + React, built by Vite from
 `resources/js` — the same layout `laravel new --rust` generates.
 
