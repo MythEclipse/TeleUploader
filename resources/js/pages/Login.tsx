@@ -6,43 +6,56 @@
  * has to follow the redirect itself.
  */
 
-import { Head } from '@inertiajs/react';
-import { Cloud } from 'lucide-react';
+import { Head, usePage } from '@inertiajs/react';
 
+import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
+import type { SharedProps } from '@/lib/types';
 
 export interface LoginProps {
     readonly googleEnabled: boolean;
 }
 
 export default function Login({ googleEnabled }: LoginProps): React.JSX.Element {
+    const { appName } = usePage<SharedProps>().props;
+
     return (
         <>
-            <Head title="Sign in" />
+            <Head title="Sign In" />
 
             <div className="flex min-h-[70dvh] items-center justify-center px-4">
-                <div className="panel w-full max-w-sm p-6">
-                    <div className="mb-5 flex items-center gap-2">
-                        <span className="flex size-8 items-center justify-center rounded-lg bg-brand text-brand-ink">
-                            <Cloud className="size-4" aria-hidden="true" />
-                        </span>
-                        <h1 className="text-base font-semibold tracking-tight text-ink">Sign in</h1>
+                <div className="panel w-full max-w-sm overflow-hidden">
+                    <div className="tu-pixel-grid border-b border-hairline px-6 py-6 text-center">
+                        <div className="mb-3 inline-flex">
+                            <BrandMark size="lg" />
+                        </div>
+                        <p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-widest text-brand">
+                            {appName}
+                        </p>
+                        <h1 className="mt-1 text-base font-semibold tracking-tight text-ink">
+                            Sign in
+                        </h1>
+                        <p className="mt-1 text-xs text-ink-soft">
+                            Manage storage buckets, usage, and S3 access keys.
+                        </p>
                     </div>
 
-                    {googleEnabled ? (
-                        <Button
-                            variant="primary"
-                            className="w-full justify-center"
-                            render={<a href="/auth/google" />}
-                        >
-                            Continue with Google
-                        </Button>
-                    ) : (
-                        <p className="text-sm text-ink-soft">
-                            Sign-in is not configured on this deployment. Set the Google OAuth
-                            client id and secret to enable it.
-                        </p>
-                    )}
+                    <div className="p-6">
+                        {googleEnabled ? (
+                            <Button
+                                variant="primary"
+                                className="w-full justify-center"
+                                render={<a href="/auth/google" />}
+                            >
+                                Continue with Google
+                            </Button>
+                        ) : (
+                            <p className="text-sm text-ink-soft">
+                                Sign-in is not configured on this deployment. Set the Google OAuth
+                                client id and secret to enable it.
+                            </p>
+                        )}
+                    </div>
                 </div>
             </div>
         </>

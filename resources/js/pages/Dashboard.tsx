@@ -9,6 +9,7 @@ import { Head, Link, usePage } from '@inertiajs/react';
 import { Database, HardDrive, KeyRound, Plus } from 'lucide-react';
 import { useState } from 'react';
 
+import { PixelArtwork } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import { createBucket, deleteCredential } from '@/lib/actions';
 import { EmptyState } from '@/lib/components';
@@ -67,6 +68,7 @@ export default function Dashboard({
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
                 <header className="mb-6">
+                    <span className="tu-pixel-badge mb-2">Workspace</span>
                     <h1 className="text-xl font-semibold tracking-tight text-ink">Dashboard</h1>
                     <p className="mt-1 text-sm text-ink-soft">
                         Storage usage and S3 access for {organization.name}.
@@ -160,7 +162,7 @@ export default function Dashboard({
                     {usage.buckets.length === 0 ? (
                         <div className="p-4">
                             <EmptyState
-                                icon={<Database className="size-5" />}
+                                artwork={<PixelArtwork kind="empty-vault" alt="" decorative size={84} />}
                                 title="No buckets yet"
                                 description="Create a bucket to start storing objects."
                             />

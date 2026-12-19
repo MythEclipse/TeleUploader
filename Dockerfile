@@ -56,6 +56,7 @@ WORKDIR /usr/src/app
 COPY package.json package-lock.json ./
 RUN npm ci
 
+COPY public ./public
 COPY resources ./resources
 COPY vite.config.ts tsconfig.json ./
 RUN npm run build

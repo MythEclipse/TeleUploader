@@ -51,6 +51,9 @@ const IMMUTABLE_MAX_AGE: &str = "public, max-age=31536000, immutable";
 /// never reach them — the one file here whose URL does not change when its contents do.
 const MANIFEST_MAX_AGE: &str = "no-cache";
 
+/// One day, in seconds, for brand artwork and root SEO static files.
+const STATIC_ASSET_MAX_AGE: &str = "public, max-age=86400";
+
 /// `GET /build/{*path}` — one file from the Vite build.
 pub async fn build(request: Request) -> Response {
     let path = request.uri().path().trim_start_matches('/');
@@ -66,6 +69,60 @@ pub async fn build(request: Request) -> Response {
 
     file.with_header("cache-control", cache_control_for(path))
         .into_response()
+}
+
+/// `GET /brand/{*path}` — static branding images under `public/brand/`.
+pub async fn brand(request: Request) -> Response {
+    let path = request.uri().path().trim_start_matches('/');
+    if !path.starts_with("brand/") || !public_file_exists(path) {
+        return Response::new(StatusCode::NOT_FOUND);
+    }
+
+    serve_static(path)
+}
+
+/// `GET /favicon.ico`, `/favicon.svg`, `/apple-touch-icon.png`, `/site.webmanifest`, `/robots.txt`.
+pub async fn root_static(request: Request) -> Response {
+    let path = request.uri().path().trim_start_matches('/');
+    if !is_allowed_root_static(path) || !public_file_exists(path) {
+        return Response::new(StatusCode::NOT_FOUND);
+    }
+
+    serve_static(path)
+}
+
+fn serve_static(path: &str) -> Response {
+    let mut file =
+        File::new(laravel::config().app.public_path(path)).with_header("cache-control", STATIC_ASSET_MAX_AGE);
+
+    if let Some(content_type) = content_type_for_static(path) {
+        file = file.content_type(content_type);
+    }
+
+    file.into_response()
+}
+
+fn is_allowed_root_static(path: &str) -> bool {
+    matches!(
+        path,
+        "favicon.ico" | "favicon.svg" | "apple-touch-icon.png" | "site.webmanifest" | "robots.txt"
+    )
+}
+
+fn content_type_for_static(path: &str) -> Option<&'static str> {
+    if path == "site.webmanifest" {
+        Some("application/manifest+json")
+    } else if path == "robots.txt" {
+        Some("text/plain; charset=utf-8")
+    } else if path.ends_with(".svg") {
+        Some("image/svg+xml")
+    } else if path.ends_with(".ico") {
+        Some("image/x-icon")
+    } else if path.ends_with(".png") {
+        Some("image/png")
+    } else {
+        None
+    }
 }
 
 /// Whether this build path is the manifest, which must never be pinned.
@@ -118,5 +175,30 @@ mod tests {
             "public, max-age=31536000, immutable"
         );
         assert_eq!(cache_control_for("build/manifest.json"), "no-cache");
+    }
+
+    #[test]
+    fn root_static_allowlist_accepts_only_known_files() {
+        assert!(is_allowed_root_static("favicon.ico"));
+        assert!(is_allowed_root_static("favicon.svg"));
+        assert!(is_allowed_root_static("apple-touch-icon.png"));
+        assert!(is_allowed_root_static("site.webmanifest"));
+        assert!(is_allowed_root_static("robots.txt"));
+        assert!(!is_allowed_root_static(".env"));
+        assert!(!is_allowed_root_static("index.html"));
+        assert!(!is_allowed_root_static("build/manifest.json"));
+    }
+
+    #[test]
+    fn static_content_types_match_extensions() {
+        assert_eq!(
+            content_type_for_static("site.webmanifest"),
+            Some("application/manifest+json")
+        );
+        assert_eq!(content_type_for_static("robots.txt"), Some("text/plain; charset=utf-8"));
+        assert_eq!(content_type_for_static("favicon.svg"), Some("image/svg+xml"));
+        assert_eq!(content_type_for_static("favicon.ico"), Some("image/x-icon"));
+        assert_eq!(content_type_for_static("brand/logo-mark.png"), Some("image/png"));
+        assert_eq!(content_type_for_static("brand/unknown.bin"), None);
     }
 }

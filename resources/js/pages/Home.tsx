@@ -25,8 +25,8 @@
  */
 
 import { Head, router } from '@inertiajs/react';
-import { Cloud } from 'lucide-react';
 
+import { PixelArtwork } from '@/components/brand-mark';
 import { EmptyState } from '@/lib/components';
 import { PublicFileTable } from '@/lib/public-file-table';
 import { PublicUploader } from '@/lib/public-uploader';
@@ -40,16 +40,29 @@ export interface HomeProps {
 export default function Home({ files, signedIn }: HomeProps): React.JSX.Element {
     return (
         <>
-            <Head title="Files" />
+            <Head title="Shared Files" />
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-                <header className="mb-6">
-                    <h1 className="text-xl font-semibold tracking-tight text-ink">Shared files</h1>
-                    <p className="mt-1 text-sm text-ink-soft">
-                        {signedIn
-                            ? 'Files published from your workspaces. Upload below, or open a workspace for buckets.'
-                            : 'Upload a file and share the link. Files anyone can download.'}
-                    </p>
+                <header className="panel tu-pixel-grid mb-6 flex items-center justify-between gap-6 p-5 sm:p-6">
+                    <div className="min-w-0">
+                        <span className="tu-pixel-badge mb-2.5">Telegram S3 Relay</span>
+                        <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+                            Shared files
+                        </h1>
+                        <p className="mt-1.5 max-w-xl text-sm text-ink-soft">
+                            {signedIn
+                                ? 'Files published from your workspaces. Upload below, or open a workspace for buckets.'
+                                : 'Upload a file and share the link. Files anyone can download.'}
+                        </p>
+                    </div>
+                    <div className="tu-pixel-frame hidden shrink-0 overflow-hidden p-1.5 sm:flex">
+                        <PixelArtwork
+                            kind="hero-relay"
+                            alt="Pixel art cloud vault launching a paper plane"
+                            size={112}
+                            className="rounded-xs"
+                        />
+                    </div>
                 </header>
 
                 {/*
@@ -64,7 +77,7 @@ export default function Home({ files, signedIn }: HomeProps): React.JSX.Element 
 
                 {files.length === 0 ? (
                     <EmptyState
-                        icon={<Cloud className="size-5" />}
+                        artwork={<PixelArtwork kind="empty-vault" alt="" decorative size={88} />}
                         title="No shared files yet"
                         description="Uploaded files appear here once they are published."
                     />

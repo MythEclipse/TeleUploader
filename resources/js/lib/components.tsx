@@ -110,20 +110,26 @@ export function NoticeBanner({
 
 export function EmptyState({
   icon,
+  artwork,
   title,
   description,
   action,
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
+  artwork?: ReactNode;
   title: string;
   description?: string;
   action?: ReactNode;
 }): React.JSX.Element {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-      <div className="mb-3 flex size-11 items-center justify-center rounded-full border border-hairline bg-panel-inset text-ink-faint">
-        {icon}
-      </div>
+      {artwork ? (
+        <div className="tu-pixel-frame mb-4 inline-flex overflow-hidden p-1.5">{artwork}</div>
+      ) : icon ? (
+        <div className="mb-3 flex size-11 items-center justify-center rounded-full border border-hairline bg-panel-inset text-ink-faint">
+          {icon}
+        </div>
+      ) : null}
       <h3 className="text-sm font-semibold text-ink">{title}</h3>
       {description ? (
         <p className="mt-1 max-w-sm text-[0.8125rem] leading-relaxed text-ink-soft">

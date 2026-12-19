@@ -24,6 +24,7 @@
 import { Head, Link } from '@inertiajs/react';
 import { Files } from 'lucide-react';
 
+import { BrandMark } from '@/components/brand-mark';
 import { PublicUploader } from '@/lib/public-uploader';
 
 export interface UploadProps {
@@ -33,16 +34,22 @@ export interface UploadProps {
 export default function Upload({ signedIn }: UploadProps): React.JSX.Element {
     return (
         <>
-            <Head title="Upload" />
+            <Head title="Upload Files" />
 
             <div className="mx-auto w-full max-w-2xl px-4 py-10 sm:px-6">
-                <header className="mb-6">
-                    <h1 className="text-xl font-semibold tracking-tight text-ink">Upload a file</h1>
-                    <p className="mt-1 text-sm text-ink-soft">
-                        {signedIn
-                            ? 'Drop a file below and share the link. It is stored the same way a dashboard upload is.'
-                            : 'Drop a file below and share the link. No account needed.'}
-                    </p>
+                <header className="mb-6 flex items-start gap-3.5">
+                    <BrandMark size="md" className="mt-0.5" />
+                    <div className="min-w-0">
+                        <span className="tu-pixel-badge mb-2">Public Relay</span>
+                        <h1 className="text-xl font-semibold tracking-tight text-ink">
+                            Upload a file
+                        </h1>
+                        <p className="mt-1 text-sm text-ink-soft">
+                            {signedIn
+                                ? 'Drop a file below and share the link. It is stored the same way a dashboard upload is.'
+                                : 'Drop a file below and share the link. No account needed.'}
+                        </p>
+                    </div>
                 </header>
 
                 <PublicUploader />
