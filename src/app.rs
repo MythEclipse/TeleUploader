@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use std::time::Duration;
 
 use crate::config::TeleUploaderConfig;
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, record_request_metrics};
 use crate::routes;
 use crate::services::telegram::BotPool;
 
@@ -74,6 +74,8 @@ pub fn configure() -> ApplicationBuilder {
                 .config
                 .clone()
                 .expect("TeleUploaderSection must load TeleUploaderConfig");
+
+            middleware.append(record_request_metrics);
 
             // Compression, on every response.
             //

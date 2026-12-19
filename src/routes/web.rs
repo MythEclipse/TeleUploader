@@ -32,6 +32,10 @@ pub fn routes(route: &mut Router) {
     // `/api/health` only, and the probe would read a page instead of a health report.
     route.get("/health", handlers::health::health);
 
+    // Prometheus metrics for the observability platform. Unauthenticated like `/health`,
+    // and declared here so the S3 catch-all never parses `/metrics` as a bucket name.
+    route.get("/metrics", handlers::metrics::show);
+
     // The public home: the file explorer, open to anyone. A signed request on this path is
     // S3's ListBuckets and `root` hands it to the S3 handler instead of rendering the page.
     route
