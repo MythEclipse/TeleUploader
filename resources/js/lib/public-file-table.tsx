@@ -20,8 +20,9 @@
 
 import { useStore } from '@tanstack/react-store';
 import { Store } from '@tanstack/store';
-import { Copy, Download, Eye, Files } from 'lucide-react';
+import { Copy, Download, Eye } from 'lucide-react';
 import { lazy, Suspense } from 'react';
+import { PixelArtwork } from '../components/brand-mark';
 import { Button } from '../components/ui/button';
 import {
   Table,
@@ -100,7 +101,7 @@ export function PublicFileTable({ files }: PublicFileTableProps): React.JSX.Elem
     return (
       <div className="panel">
         <EmptyState
-          icon={<Files className="size-5" />}
+          artwork={<PixelArtwork kind="empty-vault" alt="" decorative size={88} />}
           title="No public files yet"
           description="Nothing has been shared publicly on this deployment."
         />

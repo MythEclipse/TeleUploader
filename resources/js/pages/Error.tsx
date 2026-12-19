@@ -15,6 +15,8 @@
 
 import { Head, Link } from '@inertiajs/react';
 
+import { PixelArtwork } from '@/components/brand-mark';
+
 export interface ErrorProps {
     readonly status?: number;
     readonly message?: string;
@@ -45,6 +47,9 @@ export default function Error({ status = 500, message }: ErrorProps): React.JSX.
 
             <div className="flex min-h-[70dvh] items-center justify-center px-4">
                 <div className="panel w-full max-w-md p-6 text-center">
+                    <div className="tu-pixel-frame mx-auto mb-4 inline-flex overflow-hidden p-1.5">
+                        <PixelArtwork kind="error-signal" alt="" decorative size={92} />
+                    </div>
                     <p className="text-4xl font-semibold tabular-nums tracking-tight text-ink-faint">
                         {status}
                     </p>

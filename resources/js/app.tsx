@@ -17,6 +17,12 @@ startTheme();
 
 void createInertiaApp({
     serverHead: true,
+    title: (title) => {
+        const brand =
+            document.querySelector('meta[name="application-name"]')?.getAttribute('content') ||
+            'TeleUploader';
+        return title ? `${title} · ${brand}` : brand;
+    },
     progress: {
         // The brand token as sRGB, so the loading bar matches the buttons under it. It was
         // `#7c5cff`, a violet that appears nowhere else in the palette.

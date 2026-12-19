@@ -53,6 +53,12 @@ pub fn routes(route: &mut Router) {
     // this surface needs every method; being registered earlier is enough, since the router
     // matches in registration order.
     route.get("/build/{*path}", handlers::assets::build);
+    route.get("/brand/{*path}", handlers::assets::brand);
+    route.get("/favicon.ico", handlers::assets::root_static);
+    route.get("/favicon.svg", handlers::assets::root_static);
+    route.get("/apple-touch-icon.png", handlers::assets::root_static);
+    route.get("/site.webmanifest", handlers::assets::root_static);
+    route.get("/robots.txt", handlers::assets::root_static);
 
     // A BODY LIMIT THAT MATCHES THE PROTOCOL.
     //

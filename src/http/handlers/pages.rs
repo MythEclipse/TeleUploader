@@ -132,6 +132,12 @@ pub async fn dashboard(
         return Ok(Redirect::to("/app/login").into_response());
     };
 
+    let org_name = organization
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&params.org_slug);
+    laravel::head::merge(crate::http::head::dashboard_head(org_name));
+
     let usage = crate::services::usage::storage_usage(organization_id)
         .await
         .map_err(laravel::Error::msg)?;
@@ -201,6 +207,8 @@ pub async fn bucket(
         .find(|(key, _)| key == "prefix")
         .map(|(_, value)| value)
         .unwrap_or_default();
+
+    laravel::head::merge(crate::http::head::bucket_head(&params.bucket_name, &prefix));
 
     let objects = crate::services::usage::list_objects(organization_id, &params.bucket_name, &prefix, Some("/"))
         .await

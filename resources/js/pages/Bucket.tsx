@@ -17,6 +17,7 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ArrowLeft, Folder, Upload } from 'lucide-react';
 
+import { PixelArtwork } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/lib/components';
 import { formatDate, formatSize } from '@/lib/format';
@@ -116,7 +117,7 @@ export default function Bucket({
 
                 {isEmpty ? (
                     <EmptyState
-                        icon={<Folder className="size-5" />}
+                        artwork={<PixelArtwork kind="empty-vault" alt="" decorative size={84} />}
                         title="This folder is empty"
                         description="Upload a file to put something here."
                     />

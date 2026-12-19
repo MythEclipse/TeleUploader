@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod handlers;
+pub mod head;
 pub mod middleware;
 pub mod s3;
 pub mod s3_error;

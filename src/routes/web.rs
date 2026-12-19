@@ -34,7 +34,9 @@ pub fn routes(route: &mut Router) {
 
     // The public home: the file explorer, open to anyone. A signed request on this path is
     // S3's ListBuckets and `root` hands it to the S3 handler instead of rendering the page.
-    route.get("/", handlers::pages::root);
+    route
+        .get("/", handlers::pages::root)
+        .with_head(crate::http::head::home_head());
 
     // The public uploader, on a page of its own.
     //
@@ -42,15 +44,23 @@ pub fn routes(route: &mut Router) {
     // the S3 namespace, so it MUST be registered before the S3 catch-all (it is: this group
     // is registered first in `app.rs`). Without its own URL the uploader existed only inside
     // the file list, which meant a visitor handed this site's address had nothing to open.
-    route.get("/upload", handlers::pages::upload);
+    route
+        .get("/upload", handlers::pages::upload)
+        .with_head(crate::http::head::upload_head());
 
     // Sign-in.
-    route.get("/app/login", handlers::pages::login);
+    route
+        .get("/app/login", handlers::pages::login)
+        .with_head(crate::http::head::login_head());
 
     // The signed-in workspace pages, under the static `/app` prefix that keeps them out of
     // the S3 namespace.
-    route.get("/app/{orgSlug}/dashboard", handlers::pages::dashboard);
-    route.get("/app/{orgSlug}/b/{bucketName}", handlers::pages::bucket);
+    route
+        .get("/app/{orgSlug}/dashboard", handlers::pages::dashboard)
+        .with_head(crate::http::head::private_head());
+    route
+        .get("/app/{orgSlug}/b/{bucketName}", handlers::pages::bucket)
+        .with_head(crate::http::head::private_head());
 
     // Uploading into a bucket from the dashboard.
     //

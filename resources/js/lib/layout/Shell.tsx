@@ -16,9 +16,10 @@
  */
 
 import { Link, usePage } from '@inertiajs/react';
-import { Cloud, Files, LayoutDashboard, Upload as UploadIcon } from 'lucide-react';
+import { Files, LayoutDashboard, Upload as UploadIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
+import { BrandMark } from '@/components/brand-mark';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { AccountControls } from '@/lib/layout/AccountControls';
 import { OrgSwitcher } from '@/lib/layout/OrgSwitcher';
@@ -53,12 +54,13 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                 <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:px-6">
                     <Link
                         href="/"
-                        className="mr-1 flex items-center gap-2 rounded-lg font-semibold tracking-tight text-ink no-underline transition-opacity hover:opacity-80"
+                        className="mr-1 flex items-center gap-2 rounded-lg font-semibold tracking-tight text-ink no-underline transition-opacity hover:opacity-85"
                     >
-                        <span className="flex size-7 items-center justify-center rounded-lg bg-brand text-brand-ink shadow-panel">
-                            <Cloud className="size-4" aria-hidden="true" />
-                        </span>
+                        <BrandMark size="sm" />
                         <span className="text-[0.9375rem]">{appName}</span>
+                        <span className="hidden rounded border border-hairline bg-panel-inset px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold uppercase tracking-wider text-ink-soft sm:inline">
+                            S3
+                        </span>
                     </Link>
 
                     <nav aria-label="Primary" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
@@ -93,6 +95,30 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
             </header>
 
             <main className="flex-1">{children}</main>
+
+            <footer className="border-t border-hairline bg-canvas/70">
+                <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-3 px-4 py-5 text-xs text-ink-faint sm:flex-row sm:items-center sm:px-6">
+                    <div className="flex items-center gap-2">
+                        <BrandMark size="xs" />
+                        <span className="font-semibold text-ink-soft">{appName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>S3-compatible object storage backed by Telegram</span>
+                    </div>
+                    <div className="flex items-center gap-4">
+                        <Link href="/" className="text-ink-soft no-underline hover:text-ink">
+                            Files
+                        </Link>
+                        <Link href="/upload" className="text-ink-soft no-underline hover:text-ink">
+                            Upload
+                        </Link>
+                        {dashboardHref ? (
+                            <Link href={dashboardHref} className="text-ink-soft no-underline hover:text-ink">
+                                Dashboard
+                            </Link>
+                        ) : null}
+                    </div>
+                </div>
+            </footer>
         </div>
     );
 }

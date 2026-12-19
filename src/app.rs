@@ -111,6 +111,17 @@ pub fn configure() -> ApplicationBuilder {
                 middleware.trust_proxies(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]);
             }
         })
+        .with_head(|head, config| {
+            let section = config
+                .section::<crate::config::teleuploader::TeleUploaderSection>()
+                .config
+                .as_ref();
+            let app_name = section.map(|c| c.app_name.as_str()).unwrap_or("TeleUploader");
+            let base_url = section.map(|c| c.base_url.as_str()).unwrap_or("");
+
+            head.defaults(crate::http::head::default_head(app_name, base_url));
+            head.errors(crate::http::head::error_head());
+        })
         .with_ticks(|ticks, _| {
             // The rate-limit store and expired sessions are swept off the request path.
             ticks
