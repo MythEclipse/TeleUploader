@@ -23,7 +23,9 @@ export default defineConfig({
         },
     },
     server: {
-        host: 'localhost',
+        // 127.0.0.1 rather than `localhost`: on hosts where localhost resolves to
+        // ::1 only, readiness probes against http://127.0.0.1:5173 are refused.
+        host: '127.0.0.1',
         // The app writes to storage/ and Cargo to target/: neither is a frontend change.
         watch: { ignored: ['**/storage/**', '**/target/**'] },
     },

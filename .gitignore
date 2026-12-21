@@ -70,12 +70,24 @@ data/
 .claude/proven-config.json
 
 # Generated scaffolding (re-creatable via ruflo init; force-add if you want it tracked)
-.agents/
-AGENTS.md
+# `.agents/` and `AGENTS.md` come from the laravel-rust starter and ARE tracked.
 .claude/agents/
 .claude/commands/
 .claude/helpers/
 .claude/skills/
+
+# laravel-rust starter ignores
+.env.backup
+.env.production
+/.cargo/config.local.toml
+/.cursor/
+/.nova
+/.vite
+/.vscode
+/.zed
+/bootstrap/ssr
+/storage/framework/sessions/
+Thumbs.db
 
 # Codex local configuration
 .codex/
