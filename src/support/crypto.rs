@@ -75,7 +75,7 @@ pub fn sha1_hex(payload: &[u8]) -> String {
 /// A random URL-safe token, `bytes` bytes of entropy.
 pub fn random_token(bytes: usize) -> String {
     use base64::Engine as _;
-    use rand::RngCore as _;
+    use rand::Rng as _;
 
     let mut buffer = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut buffer);

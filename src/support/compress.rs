@@ -114,7 +114,7 @@ mod tests {
     fn incompressible_data_is_stored_raw() {
         // Random bytes, which gzip cannot shrink. A counter sequence would not do: its
         // little-endian high bytes are mostly zero, so gzip still wins on it.
-        use rand::RngCore as _;
+        use rand::Rng as _;
         let mut chunk = vec![0u8; 4096];
         rand::rng().fill_bytes(&mut chunk);
 
