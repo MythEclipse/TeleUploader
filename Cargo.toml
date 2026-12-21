@@ -11,7 +11,7 @@ name = "app"
 path = "src/lib.rs"
 
 [dependencies]
-laravel-rust = { version = "0.3", features = ["database-postgres", "reverb"] }
+laravel-rust = { version = "0.4", features = ["database-postgres", "reverb"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
