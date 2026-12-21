@@ -414,7 +414,7 @@ pub fn encode(payload: &StatelessPayload, secret: &str) -> Result<String, String
     // leaks the XOR of two plaintexts and allows forgery.
     let mut nonce = [0u8; NONCE_BYTES];
     {
-        use rand::RngCore as _;
+        use rand::Rng as _;
         rand::rng().fill_bytes(&mut nonce);
     }
 

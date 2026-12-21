@@ -11,7 +11,7 @@ name = "app"
 path = "src/lib.rs"
 
 [dependencies]
-laravel-rust = { version = "0.3", features = ["database-postgres", "reverb"] }
+laravel-rust = { version = "0.4", features = ["database-postgres", "reverb"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
@@ -43,13 +43,13 @@ http-body-util = "0.1"
 axum = { version = "0.8", features = ["multipart", "macros"] }
 moka = { version = "0.12", features = ["future"] }
 flate2 = "1"
-rand = "0.9"
+rand = "0.10"
 async-trait = "0.1"
 serde_urlencoded = "0.7"
 tokio-util = { version = "0.7", features = ["io"] }
 tower-http = { version = "0.7", features = ["compression-gzip", "compression-br", "compression-zstd"] }
 tempfile = "3"
-infer = "0.19"
+infer = "0.22"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
