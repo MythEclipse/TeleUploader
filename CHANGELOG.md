@@ -88,6 +88,7 @@ history, and the release sections below are reconstructed from it.
 
 ### Fixed
 
+* **deps:** `minimatch` is overridden to 11.0.21, clearing GHSA-c859-jr93-m5j4 that nodemon's `^10.2.1` range could not reach; synced Dependabot lanes now match the manifests the repo has (`3b0e150`).
 * **s3:** a signed `GET /` reaches ListBuckets again. The explorer page owns `/`, and
   `carries_s3_signature` existed to tell the two apart but nothing called it, so a signed
   `GET /` parsed the explorer's HTML: aws-cli reported the `list_buckets` call as a 500 and
