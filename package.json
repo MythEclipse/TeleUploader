@@ -24,14 +24,14 @@
         "@types/react-dom": "^19.3.0",
         "@ui-sdk/core": "0.1.0-beta.26",
         "@ui-sdk/react": "0.1.0-beta.26",
-        "@vitejs/plugin-react": "^6.3.1",
-        "lucide-react": "^1.94.0",
+        "@vitejs/plugin-react": "^6.4.0",
+        "lucide-react": "^1.96.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0",
         "tailwindcss": "^4.3.5",
         "tw-animate-css": "^1.5.0",
         "typescript": "^7.1.2",
-        "vite": "^8.4.4"
+        "vite": "^8.4.6"
     },
     "devDependencies": {
         "@types/bun": "^1.5.0",
