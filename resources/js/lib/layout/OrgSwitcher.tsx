@@ -27,7 +27,9 @@ export function OrgSwitcher(): React.JSX.Element | null {
                 className="max-w-40 bg-transparent py-1 text-[0.8125rem] text-ink outline-none"
                 value={auth.organizations[0]?.slug ?? ''}
                 onChange={(event) => {
-                    window.location.href = `/app/${event.target.value}/dashboard`;
+                    const selected = auth.organizations.find((organization) => organization.slug === event.target.value);
+                    if (!selected) return;
+                    window.location.href = `/app/${encodeURIComponent(selected.slug)}/dashboard`;
                 }}
             >
                 {auth.organizations.map((organization) => (
