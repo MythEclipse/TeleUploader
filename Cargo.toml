@@ -1,6 +1,6 @@
 [package]
 name = "teleuploader"
-version = "2.5.0"
+version = "2.5.1"
 edition = "2024"
 rust-version = "1.99"
 description = "TeleUploader — S3-compatible file storage backed by Telegram"
@@ -11,7 +11,7 @@ name = "app"
 path = "src/lib.rs"
 
 [dependencies]
-laravel-rust = { version = "0.5", features = ["database-postgres", "reverb"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "reverb"] }
 mimalloc = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
