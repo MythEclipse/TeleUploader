@@ -66,7 +66,7 @@ export default function Dashboard({
         <>
             <Head title={`${organization.name} — Dashboard`} />
 
-            <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+            <div className="app-page">
                 <header className="mb-6">
                     <span className="tu-pixel-badge mb-2">Workspace</span>
                     <h1 className="text-xl font-semibold tracking-tight text-ink">Dashboard</h1>

@@ -49,28 +49,28 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
     const onFiles = !onUpload && !onDashboard;
 
     return (
-        <div className="flex min-h-dvh flex-col bg-canvas">
+        <div className="flex min-h-dvh min-w-0 flex-col bg-canvas">
             <header className="sticky top-0 z-50 border-b border-hairline bg-canvas/80 backdrop-blur-md">
-                <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:px-6">
+                <div className="app-gutter flex min-h-14 flex-wrap items-center gap-x-2 gap-y-1 py-2 sm:flex-nowrap sm:py-0">
                     <Link
                         href="/"
-                        className="mr-1 flex items-center gap-2 rounded-lg font-semibold tracking-tight text-ink no-underline transition-opacity hover:opacity-85"
+                        className="mr-1 flex min-w-0 items-center gap-2 rounded-lg font-semibold tracking-tight text-ink no-underline transition-opacity hover:opacity-85"
                     >
                         <BrandMark size="sm" />
-                        <span className="text-[0.9375rem]">{appName}</span>
+                        <span className="truncate text-[0.9375rem]">{appName}</span>
                         <span className="hidden rounded border border-hairline bg-panel-inset px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold uppercase tracking-wider text-ink-soft sm:inline">
                             S3
                         </span>
                     </Link>
 
-                    <nav aria-label="Primary" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+                    <nav aria-label="Primary" className="order-last flex w-full min-w-0 items-center gap-0.5 overflow-x-auto sm:order-none sm:w-auto">
                         <Link href="/" aria-current={onFiles ? 'page' : undefined} className="nav-link">
                             <Files aria-hidden="true" />
-                            <span className="hidden sm:inline">Files</span>
+                            <span>Files</span>
                         </Link>
                         <Link href="/upload" aria-current={onUpload ? 'page' : undefined} className="nav-link">
                             <UploadIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">Upload</span>
+                            <span>Upload</span>
                         </Link>
                         {dashboardHref ? (
                             <Link
@@ -79,14 +79,14 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                                 className="nav-link"
                             >
                                 <LayoutDashboard aria-hidden="true" />
-                                <span className="hidden sm:inline">Dashboard</span>
+                                <span>Dashboard</span>
                             </Link>
                         ) : null}
                     </nav>
 
-                    <div className="flex-1" />
+                    <div className="hidden flex-1 sm:block" />
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
                         <OrgSwitcher />
                         <ThemeToggle />
                         <AccountControls />
@@ -94,11 +94,11 @@ export function Shell({ children }: { children: ReactNode }): React.JSX.Element 
                 </div>
             </header>
 
-            <main className="flex-1">{children}</main>
+            <main className="flex min-w-0 flex-1 flex-col">{children}</main>
 
             <footer className="border-t border-hairline bg-canvas/70">
-                <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-3 px-4 py-5 text-xs text-ink-faint sm:flex-row sm:items-center sm:px-6">
-                    <div className="flex items-center gap-2">
+                <div className="app-gutter flex flex-col items-start justify-between gap-3 py-5 text-xs text-ink-faint sm:flex-row sm:items-center">
+                    <div className="flex min-w-0 items-start gap-2 sm:items-center">
                         <BrandMark size="xs" />
                         <span className="font-semibold text-ink-soft">{appName}</span>
                         <span aria-hidden="true">·</span>

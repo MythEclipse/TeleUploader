@@ -36,7 +36,7 @@ export default function Upload({ signedIn }: UploadProps): React.JSX.Element {
         <>
             <Head title="Upload Files" />
 
-            <div className="mx-auto w-full max-w-2xl px-4 py-10 sm:px-6">
+            <div className="app-page">
                 <header className="mb-6 flex items-start gap-3.5">
                     <BrandMark size="md" className="mt-0.5" />
                     <div className="min-w-0">

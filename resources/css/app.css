@@ -286,6 +286,19 @@
    ───────────────────────────────────────────────────────────────────────── */
 
 @layer components {
+  .app-gutter {
+    width: 100%;
+    min-width: 0;
+    padding-inline: clamp(1rem, 2.5vw, 3rem);
+  }
+
+  .app-page {
+    width: 100%;
+    min-width: 0;
+    flex: 1;
+    padding: clamp(1.5rem, 2.5vw, 2.5rem) clamp(1rem, 2.5vw, 3rem);
+  }
+
   /* ── Focus ──────────────────────────────────────────────────────────── */
 
   :where([data-slot]):focus-visible,

@@ -24,7 +24,7 @@ export function OrgSwitcher(): React.JSX.Element | null {
             <Building2 className="size-3.5 text-ink-faint" aria-hidden="true" />
             <select
                 aria-label="Switch workspace"
-                className="max-w-40 bg-transparent py-1 text-[0.8125rem] text-ink outline-none"
+                className="w-20 min-w-0 truncate bg-transparent py-1 text-[0.8125rem] text-ink outline-none sm:w-auto sm:max-w-40"
                 value={auth.organizations[0]?.slug ?? ''}
                 onChange={(event) => {
                     const selected = auth.organizations.find((organization) => organization.slug === event.target.value);

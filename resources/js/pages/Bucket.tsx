@@ -68,7 +68,7 @@ export default function Bucket({
         <>
             <Head title={`${bucketName} — ${prefix || 'root'}`} />
 
-            <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+            <div className="app-page">
                 <header className="mb-5 flex flex-wrap items-center gap-2">
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-xs text-ink-faint">
@@ -122,13 +122,13 @@ export default function Bucket({
                         description="Upload a file to put something here."
                     />
                 ) : (
-                    <div className="panel mt-4 overflow-hidden">
-                        <table className="w-full text-sm">
+                    <div className="panel mt-4 overflow-x-auto">
+                        <table className="w-full min-w-[36rem] table-fixed text-sm">
                             <thead>
                                 <tr className="border-b border-hairline text-left text-xs text-ink-faint">
                                     <th className="px-4 py-2 font-medium">Name</th>
-                                    <th className="px-4 py-2 text-right font-medium">Size</th>
-                                    <th className="px-4 py-2 text-right font-medium">Modified</th>
+                                    <th className="w-28 px-4 py-2 text-right font-medium">Size</th>
+                                    <th className="w-44 px-4 py-2 text-right font-medium">Modified</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -141,9 +141,9 @@ export default function Bucket({
                                             onClick={() => openPrefix(folder)}
                                         >
                                             <td className="px-4 py-2.5">
-                                                <span className="flex items-center gap-2 font-medium text-ink">
+                                                <span className="flex items-center gap-2 break-all font-medium text-ink">
                                                     <Folder
-                                                        className="size-3.5 text-brand"
+                                                        className="size-3.5 shrink-0 text-brand"
                                                         aria-hidden="true"
                                                     />
                                                     {name}
@@ -163,7 +163,8 @@ export default function Bucket({
                                         <td className="px-4 py-2.5">
                                             <a
                                                 href={`/f/${encodeURIComponent(file.publicId)}`}
-                                                className="text-ink no-underline hover:text-brand"
+                                                className="block truncate text-ink no-underline hover:text-brand"
+                                                title={file.key.replace(prefix, '')}
                                             >
                                                 {file.key.replace(prefix, '')}
                                             </a>
