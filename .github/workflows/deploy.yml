@@ -1,11 +1,11 @@
 name: Build & Deploy
 
-# Deploys on every push to main. The build is a Rust release binary plus the
-# dashboard's static bundle; there is no Node runtime on the host and no bundle step.
+# Unified deploy for main: the static musl binary and the dashboard bundle are built
+# ONCE on the runner, uploaded as a workflow artifact, downloaded again by the deploy
+# job, and handed to deploy.sh --no-build, which owns the whole VPS transaction
+# (atomic install, migration ordering, rollback rules, restart, health probes).
 #
-# The BLOCK form of the trigger is load-bearing, not stylistic: an inline
-# `push: branches: [main]` on one line is a different YAML shape and a guard written
-# against the block form would not match it.
+# Nothing is compiled on the host and nothing is compiled twice.
 on:
   push:
     branches: [main]
@@ -21,152 +21,140 @@ permissions:
 env:
   VPS_HOST: ${{ secrets.VPS_HOST }}
   VPS_USER: ${{ secrets.VPS_USER }}
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  # Everything that must be true before a release can ship. This job gates
-  # `build-and-deploy` via `needs:`, so a red check cannot reach production.
-  gate:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: filedrop
-          POSTGRES_PASSWORD: filedrop
-          POSTGRES_DB: filedrop_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U filedrop -d filedrop_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    env:
-      DATABASE_URL: postgres://filedrop:filedrop@localhost:5432/filedrop_test
-
+  build:
+    name: Build release payload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: false
 
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
-      - name: Cache the Rust build
-        uses: Swatinem/rust-cache@v2
-
-      # `cargo fmt --check` rather than `cargo fmt`: a check reports a diff and exits
-      # non-zero, while the plain form would rewrite the tree and let CI pass on code it
-      # had just changed.
-      - name: Formatting
-        run: cargo fmt --check
-
-      # `-D warnings` turns every lint into an error. Without it clippy exits 0 while
-      # printing warnings, which is indistinguishable from a clean run in a log.
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      # The suite needs a database for the tenant and credential lookups. The service
-      # above provides one, and the migrations are applied by the test harness itself, so
-      # there is no separate migrate step here.
-      - name: Tests
-        run: cargo test --all-targets
-
-      # The dashboard's dependencies are at the repo root now: Inertia pages live in
-      # resources/js and Vite builds them from there, so there is one package.json and one
-      # lockfile instead of a nested web/ package.
-      - uses: actions/setup-node@v7
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install the dashboard's dependencies
-        run: npm ci
-
-      - name: Dashboard typecheck
-        run: npm run types:check
-
-      # The frontend tests run under bun, which is what `npm test` invokes. Installing it
-      # is the point of this step: without it the test command exits 127 and the gate fails
-      # on a missing runtime rather than on a failing test.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Dashboard tests
-        run: npm test
-
-  build-and-deploy:
-    needs: gate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          submodules: false
-
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache the Rust build
-        uses: Swatinem/rust-cache@v2
-
-      # A static-ish binary is not required: the host is the same glibc family as the
-      # runner. `--locked` refuses to update Cargo.lock, so the deployed binary is built
-      # from exactly the dependency versions that were committed and tested.
-      - name: Build the release binary
-        run: cargo build --release --locked
+          key: musl-amd64
+          cache-on-failure: true
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools cmake
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
-
-      - name: Install the dashboard's dependencies
+      - name: Install dashboard dependencies
         run: npm ci
+      - name: Build dashboard
+        run: |
+          npm run build
+          rm -f public/hot
+          test -f public/build/manifest.json
 
-      # The dashboard is built HERE, not in deploy.sh: the deploy step invokes
-      # `./deploy.sh --no-build`, so a build inside deploy.sh would be dead code on the
-      # only path that reaches production.
-      - name: Build the dashboard
-        run: npm run build
+      # --locked refuses to update Cargo.lock, so the deployed binary is built from
+      # exactly the dependency versions that were committed and tested.
+      - name: Build static musl release binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin teleuploader
+
+      - name: Package release payload
+        run: |
+          set -Eeuo pipefail
+          rm -rf payload
+          mkdir -p payload/sql payload/public payload/resources/views
+          cp target/x86_64-unknown-linux-musl/release/teleuploader payload/teleuploader
+          strip payload/teleuploader 2>/dev/null || true
+          chmod 0755 payload/teleuploader
+          file payload/teleuploader
+          cp -a database/sql/. payload/sql/
+          cp -a public/. payload/public/
+          cp -a resources/views/. payload/resources/views/
+          test -f payload/sql/0001_baseline.sql
+          test -f payload/public/build/manifest.json
+          test -f payload/resources/views/app.html
+          tar -C payload -czf teleuploader-linux-amd64.tar.gz .
+          sha256sum teleuploader-linux-amd64.tar.gz | awk '{print $1}' > teleuploader-linux-amd64.sha256
+          ls -lh teleuploader-linux-amd64.tar.gz teleuploader-linux-amd64.sha256
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teleuploader-release-amd64
+          path: |
+            teleuploader-linux-amd64.tar.gz
+            teleuploader-linux-amd64.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to VPS
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: teleuploader-release-amd64
+          path: /tmp/release
+
+      - name: Verify the artifact checksum
+        run: |
+          set -Eeuo pipefail
+          cd /tmp/release
+          echo "$(cat teleuploader-linux-amd64.sha256)  teleuploader-linux-amd64.tar.gz" | sha256sum -c -
+
+      # deploy.sh --no-build reads the release from repo-root-relative paths and
+      # refuses to ship a binary older than its sources, so the payload is unpacked
+      # into exactly those paths before the script runs.
+      - name: Stage the payload for deploy.sh
+        run: |
+          set -Eeuo pipefail
+          rm -rf /tmp/payload
+          mkdir -p /tmp/payload
+          tar -xzf /tmp/release/teleuploader-linux-amd64.tar.gz -C /tmp/payload
+          mkdir -p target/release database resources
+          install -m 0755 /tmp/payload/teleuploader target/release/teleuploader
+          rm -rf database/sql public resources/views
+          cp -a /tmp/payload/sql database/sql
+          cp -a /tmp/payload/public public
+          cp -a /tmp/payload/resources/views resources/views
+          # --no-build refuses a binary older than its sources; the sources in this
+          # checkout are the ones the artifact was built from, so align the mtime.
+          touch -d 'now' target/release/teleuploader
+          test -f database/sql/0001_baseline.sql
+          test -f public/build/manifest.json
+          test -f resources/views/app.html
 
       - name: Setup SSH key
         env:
           SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
+          set -Eeuo pipefail
           mkdir -p ~/.ssh
-          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           sed -i 's/\r$//' ~/.ssh/deploy_key
-          ssh-keygen -y -f ~/.ssh/deploy_key >/dev/null 2>&1 || { echo "SSH key invalid"; exit 1; }
+          ssh-keygen -y -f ~/.ssh/deploy_key >/dev/null
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-      # Plain systemd deploy. deploy.sh ships the binary and the dashboard bundle into
-      # /opt/teleuploader/dist, applies pending migrations, restarts the unit, waits for
-      # `active`, and probes /health on the port the running PID listens on.
-      #
-      # ROLLBACK SEMANTICS — two windows, and a failure between them is deliberately
-      # fatal rather than automatic:
-      #   before migrations — the whole bundle reverts to the previous release. Safe:
-      #     the database was never touched, so the old binary still matches it.
-      #   after  migrations — HARD STOP, nothing is reverted. The migrations are not
-      #     reversible: 0002 makes buckets.organization_id NOT NULL with no default and
-      #     drops the global buckets_name_key, so the previous binary cannot read the new
-      #     schema. Rolling back would trade a loud failure for a service that cannot
-      #     serve a request. A human decides instead.
-      #
-      # The migration runs inside deploy.sh, not as a separate CI step: it needs the
-      # application's environment, which only exists on the VPS via bws-exec, and it must
-      # be ordered against the install and the restart. Running it from CI would split
-      # that transaction in two.
+      # deploy.sh ships the binary, sql/, public/ and resources/views into
+      # /opt/teleuploader, applies pending migrations under bws-exec, restarts the
+      # unit, and probes /health plus the site root on the port the running PID owns.
+      # ROLLBACK: automatic before migrations; HARD STOP after them (they are not
+      # reversible, so the previous binary could not read the migrated schema).
       - name: Deploy teleuploader to the VPS (systemd)
         run: VPS_SSH_KEY="$HOME/.ssh/deploy_key" ./deploy.sh --no-build

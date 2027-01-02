@@ -32,6 +32,17 @@ history, and the release sections below are reconstructed from it.
 
 ### Changed
 
+* **ci:** unified the workflows around a single static musl build per architecture and
+  prebuilt-binary container images. `ci.yml` now also runs on pushes to `main` and keeps the
+  Rust fmt/clippy/test gates plus PostgreSQL migration assertions alongside the frontend
+  typecheck, bun tests and Vite build. `release.yml` validates the tag against `package.json`,
+  `Cargo.toml` and `Cargo.lock`, builds each musl target once (`x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl`), uploads `teleuploader-linux-<arch>.tar.gz` archives to the
+  GitHub Release, and publishes a multi-arch `alpine:3.21` image to GHCR from those exact
+  binaries. `deploy.yml` builds the musl amd64 payload once, uploads it as a workflow artifact,
+  and hands it to `deploy.sh --no-build` on the VPS. The `Dockerfile` is now a single-stage,
+  non-root `alpine:3.21` runtime with `TARGETARCH` binary selection and a `/health` check.
+
 * **api:** the dashboard's usage and search reads are aggregates, not full-table loads.
   `storage_usage` and `list_buckets` each run one grouped `LEFT JOIN` query instead of a
   `files` scan or a `COUNT` per bucket; `bucket_usage` is one query; `organizations_for_user`
