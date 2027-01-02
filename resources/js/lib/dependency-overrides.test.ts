@@ -1,23 +1,24 @@
 /**
  * Regression coverage for the `minimatch` security override.
  *
- * GHSA-p9q2-3w37-w9wr (CVE-2026-162207) affects minimatch >= 11.0.0, < 11.0.25.
+ * GHSA-p9q2-3w37-w9wr (CVE-2026-162207) affects minimatch >= 11.0.0, < 11.0.25,
+ * GHSA-j45f-28x4-x885 affects <= 11.0.30, and GHSA-58cg-cf7x-xrp8 affects <= 11.0.31.
  * Nodemon pulls minimatch in transitively, so `overrides.minimatch` is the
- * single control keeping the dev dependency patched. Main already moved that
- * override to 11.0.31; a later PR titled "bump minimatch to 11.0.25" would
- * have downgraded it. These tests pin the patched floor and require the
- * lockfile to resolve every minimatch copy to that same patched version, so
- * neither a downgrade nor lockfile drift (which breaks `npm ci`) lands again.
+ * single control keeping the dev dependency patched. A PR titled "bump minimatch
+ * to 11.0.25" downgraded that override from 11.0.31. These tests pin the patched
+ * floor and require the lockfile to resolve every minimatch copy to that same
+ * patched version, so neither a downgrade nor lockfile drift (which breaks
+ * `npm ci`) lands again.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// 11.0.25 is the first patch for GHSA-p9q2-3w37-w9wr; 11.0.31 is the version
-// already adopted on main, so anything below it is a downgrade of that fix.
+// 11.0.25 is the first patch for GHSA-p9q2-3w37-w9wr; 11.0.33 also clears
+// GHSA-j45f-28x4-x885 and GHSA-58cg-cf7x-xrp8, so anything below is a downgrade.
 const GHSA_PATCHED_VERSION = '11.0.25';
-const MINIMATCH_FLOOR = '11.0.31';
+const MINIMATCH_FLOOR = '11.0.33';
 
 const root = new URL('../../../', import.meta.url);
 const readJson = (relativePath: string): any =>
