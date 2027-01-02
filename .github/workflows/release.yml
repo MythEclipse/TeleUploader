@@ -1,24 +1,15 @@
-name: Release (image publish)
+name: Release
 
-# TRIGGER: a `v*` TAG, not a push to main.
+# Unified tag-triggered release for TeleUploader.
 #
-# This workflow used to run semantic-release on every push to main, derive a
-# version from the commit prefixes, and commit the result back. That made CI the
-# owner of the version number, and it had two consequences this repo lived with:
-#
-#   1. apps/api and apps/web stayed frozen on 1.2.9 while the root moved to
-#      1.12.19, because the prepare hook only rewrote the root manifest.
-#   2. Nothing on a workstation could tell you what the next version would be —
-#      the answer only existed inside a runner.
-#
-# The version is now decided BEFORE the push, by `scripts/bump-version.mjs` in
-# the lefthook `pre-push` hook, which rewrites every manifest and creates the
-# `vX.Y.Z` tag locally. This workflow's only remaining job is to turn that
-# already-decided version into published images. It reads `package.json`, so
-# there is exactly one source of truth and no second derivation to drift.
-#
-# `workflow_dispatch` stays, with a `tag` input, so an existing release can be
-# republished without re-tagging.
+#   1. validate  — check the tag matches package.json AND Cargo.toml, ensure a GitHub
+#                  Release exists for it.
+#   2. frontend  — build the Vite assets once, share them with both arch builds.
+#   3. build     — build each static musl binary ONCE (amd64 + arm64), package
+#                  teleuploader-linux-<arch>.tar.gz (binary + deploy files + public),
+#                  upload to the GitHub Release, and hand the exact archive to Docker.
+#   4. docker    — package the prebuilt musl binaries into a multi-arch alpine:3.21
+#                  image (linux/amd64 + linux/arm64) and push to GHCR.
 on:
   push:
     tags: ["v*"]
@@ -30,232 +21,250 @@ on:
         type: string
 
 permissions:
-  contents: read
-  # The image push needs this and nothing else in this list provides it. Without
-  # it the build succeeds and the push fails at the last step with
-  #   denied: installation not allowed to Create organization package
-  # which reads like a registry or token problem rather than a missing scope.
+  contents: write
   packages: write
 
 concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  IMAGE_NAME: ghcr.io/mytheclipse/teleuploader
+
 jobs:
-  release:
-    name: Validate tag
+  validate:
+    name: Validate tag and manifests
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    # The image jobs below read this. The value is READ from the checked-out
-    # manifest, never computed — bump-version.mjs already decided it.
     outputs:
-      version: ${{ steps.publish.outputs.version }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
-
-      - name: Read version and validate the tag agrees
-        id: publish
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Validate tag against package.json and Cargo.toml
+        id: meta
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        # The tag and package.json must match. They are written together by
-        # bump-version.mjs, so a mismatch means someone tagged by hand or edited
-        # a manifest afterwards — and publishing an image whose tag disagrees
-        # with the version baked into it is worse than failing here.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
           version=$(node -p 'require("./package.json").version')
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          lock_version=$(awk '/^name = "teleuploader"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)
 
-          # Docker tags allow a narrower character set than semver, and `1` or
-          # `latest` are both legal tags that would quietly overwrite the wrong
-          # image. Validate before this value becomes a tag.
+          # Docker tags allow a narrower character set than semver; validate before
+          # this value becomes an image tag or a release name.
           if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::package.json version '$version' is not a Docker-safe semver version"
             exit 1
           fi
           if [[ "v$version" != "$RELEASE_TAG" ]]; then
             echo "::error::tag '$RELEASE_TAG' does not match package.json version 'v$version'"
-            echo "The bump script writes both; a mismatch means one was edited by hand."
             exit 1
           fi
-
-          # The dashboard's manifest must agree with the root, and Cargo.toml with both.
-          # They are bumped together precisely so a stale one cannot ship a wrong version.
-          #
-          # apps/api is gone: the backend is a Rust crate, so Cargo.toml is the manifest
-          # that matters — env!(CARGO_PKG_VERSION) is what /health reports, and an image
-          # tagged vX.Y.Z around a binary that says something else is the exact drift this
-          # check exists to stop.
-          other=$(node -p "require('./package.json').version")
-          if [[ "$other" != "$version" ]]; then
-            echo "::error::package.json is on $other but the release is $version"
-            exit 1
-          fi
-
-          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [[ "$cargo_version" != "$version" ]]; then
             echo "::error::Cargo.toml is on $cargo_version but the release is $version"
             exit 1
           fi
+          if [[ -n "$lock_version" && "$lock_version" != "$version" ]]; then
+            echo "::error::Cargo.lock is on $lock_version but the release is $version"
+            exit 1
+          fi
+
+          # A tag push alone does not create a GitHub Release; gh release upload needs one.
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "teleuploader $RELEASE_TAG" \
+              --notes "Release $RELEASE_TAG"
+          fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Releasing v$version from $RELEASE_TAG"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Releasing $RELEASE_TAG (v$version)"
 
-  prepare:
-    name: Resolve images
-    needs: release
+  frontend:
+    name: Build frontend assets
+    needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      images: ${{ steps.resolve.outputs.images }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - id: resolve
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-          GHCR_OWNER: ${{ github.repository_owner }}
+          ref: ${{ needs.validate.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Build dashboard
         run: |
-          set -Eeuo pipefail
-          # The version was validated against the tag in the job above, which is
-          # also where the manifest cross-check happens. It is re-asserted here
-          # only because an empty value would turn every `:${version}` below into
-          # a `:latest` push, silently overwriting the wrong image.
-          version="$VERSION"
-          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::version '$version' is not a Docker-safe semver version"
-            exit 1
-          fi
+          npm ci
+          npm run build
+          rm -f public/hot
+          test -f public/build/manifest.json
+      - name: Upload built frontend assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-public
+          path: public
+          retention-days: 1
+          if-no-files-found: error
 
-          # The image list is repo config, not a hardcoded matrix, so adding a
-          # service is a one-line change rather than a workflow edit that can
-          # conflict with whatever else is in flight.
-          images=$(jq -c '.images | map(select(.enabled != false))' .github/docker-images.json)
-          if [[ "$(jq 'length' <<<"$images")" -eq 0 ]]; then
-            echo "::error::.github/docker-images.json enables no images"
-            exit 1
-          fi
-
-          # Every entry needs its Dockerfile and .dockerignore present AND
-          # git-tracked. buildx builds from this checkout, so an untracked
-          # Dockerfile fails later as a bare "unable to prepare context" naming
-          # neither the image nor the cause. A missing .dockerignore does not
-          # fail at all: it ships node_modules and .git inside the image.
-          while IFS= read -r img; do
-            package=$(jq -r '.package' <<<"$img")
-            context=$(jq -r '.context' <<<"$img")
-            file=$(jq -r '.file' <<<"$img")
-            # The package name becomes a repository name in the registry path,
-            # where only lowercase alphanumerics and separators are legal.
-            [[ "$package" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] \
-              || { echo "::error::$package is not a valid GHCR package name (lowercase [a-z0-9._-])"; exit 1; }
-            for path in "$context/$file" "$context/.dockerignore"; do
-              [[ -f "$path" ]] || { echo "::error::$package: missing $path"; exit 1; }
-              git ls-files --error-unmatch "$path" >/dev/null \
-                || { echo "::error::$package: $path is not tracked by git — CI cannot see it"; exit 1; }
-            done
-          done < <(jq -c '.[]' <<<"$images")
-
-          echo "images=${images}" >>"$GITHUB_OUTPUT"
-          {
-            echo "### Publishing ${version}"
-            echo ""
-            echo "| Image | Tag |"
-            echo "|---|---|"
-            # A bash loop rather than a jq interpolation program: the jq form
-            # needs backticks and \(...) inside a single-quoted program nested
-            # in a YAML run: block, which is hard to review and untestable
-            # offline. The package name is already validated as [a-z0-9._-].
-            while IFS= read -r package; do
-              echo "| \`ghcr.io/${GHCR_OWNER,,}/${package}\` | \`ghcr.io/${GHCR_OWNER,,}/${package}:${version}\` |"
-            done < <(jq -r '.[].package' <<<"$images")
-          } >>"$GITHUB_STEP_SUMMARY"
-
-  docker:
-    name: Publish ${{ matrix.image.package }}
-    needs: [release, prepare]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # Job-level matrix, reading the PREVIOUS JOB's output — which is legal in
-    # this context, unlike a step output from the same job.
+  build:
+    name: Build musl (${{ matrix.arch }})
+    needs: [validate, frontend]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
-      # One broken image must not cancel its siblings: a monorepo where web
-      # fails should still publish api, rather than leaving the release with no
-      # images at all.
       fail-fast: false
       matrix:
-        image: ${{ fromJSON(needs.prepare.outputs.images) }}
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
     steps:
-      # The TAG, not the default branch. Building from `main` would publish an
-      # image labelled with the release version while its contents came from
-      # whatever landed after the tag — a green publish of the wrong bytes.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      # Build inputs that are fetched rather than committed. A repo whose
-      # Dockerfile COPYs a gitignored dataset needs it in the checkout first, and
-      # its absence surfaces only as buildx's "failed to calculate checksum of
-      # ref" — which names the missing path but not the reason it is missing.
-      #
-      # Repo-supplied: a shell command from .github/docker-images.json, so this
-      # workflow needs no per-repo knowledge and no new template per repo.
-      - name: Fetch build inputs
-        if: ${{ matrix.image.prebuild }}
+          ref: ${{ needs.validate.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl-${{ matrix.arch }}
+          cache-on-failure: true
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools cmake
+      - name: Download built frontend assets
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-public
+          path: public
+      - name: Build static musl binary
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin teleuploader
+      - name: Package release archive
         env:
-          PREBUILD: ${{ matrix.image.prebuild }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -Eeuo pipefail
-          echo "$PREBUILD" | bash -euxo pipefail
+          rm -rf payload
+          mkdir -p payload/sql payload/public payload/resources/views
+          cp "target/${TARGET}/release/teleuploader" payload/teleuploader
+          strip payload/teleuploader 2>/dev/null || true
+          chmod 0755 payload/teleuploader
+          file payload/teleuploader
+          cp -a database/sql/. payload/sql/
+          cp -a public/. payload/public/
+          cp -a resources/views/. payload/resources/views/
+          cp deploy.sh payload/deploy.sh
+          chmod 0755 payload/deploy.sh
+          test -f payload/sql/0001_baseline.sql
+          test -f payload/public/build/manifest.json
+          test -f payload/resources/views/app.html
+          tar -C payload -czf "teleuploader-linux-${ARCH}.tar.gz" .
+          sha256sum "teleuploader-linux-${ARCH}.tar.gz" | awk '{print $1}' > "teleuploader-linux-${ARCH}.sha256"
+          ls -lh "teleuploader-linux-${ARCH}.tar.gz" "teleuploader-linux-${ARCH}.sha256"
+      - name: Upload archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -Eeuo pipefail
+          gh release upload "$TAG" \
+            "teleuploader-linux-${ARCH}.tar.gz" \
+            "teleuploader-linux-${ARCH}.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Upload archive for container image
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-musl-${{ matrix.arch }}
+          path: |
+            teleuploader-linux-${{ matrix.arch }}.tar.gz
+            teleuploader-linux-${{ matrix.arch }}.sha256
+          retention-days: 1
+          if-no-files-found: error
 
-      - uses: docker/setup-buildx-action@v4
-
-      # The default GITHUB_TOKEN is scoped to this repo's packages and is all a
-      # publish needs. A PAT would work and would be a credential with a much
-      # wider blast radius than this job requires.
+  docker:
+    name: Publish multi-arch image
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-musl-amd64
+          path: /tmp/release-amd64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-musl-arm64
+          path: /tmp/release-arm64
+      - name: Stage multi-arch Docker context
+        run: |
+          set -Eeuo pipefail
+          rm -rf /tmp/docker-ctx /tmp/unpack-amd64 /tmp/unpack-arm64
+          mkdir -p /tmp/docker-ctx/amd64 /tmp/docker-ctx/arm64
+          for arch in amd64 arm64; do
+            (cd "/tmp/release-${arch}" && echo "$(cat "teleuploader-linux-${arch}.sha256")  teleuploader-linux-${arch}.tar.gz" | sha256sum -c -)
+            mkdir -p "/tmp/unpack-${arch}"
+            tar -xzf "/tmp/release-${arch}/teleuploader-linux-${arch}.tar.gz" -C "/tmp/unpack-${arch}"
+            cp "/tmp/unpack-${arch}/teleuploader" "/tmp/docker-ctx/${arch}/teleuploader"
+            chmod 0755 "/tmp/docker-ctx/${arch}/teleuploader"
+          done
+          cp -a /tmp/unpack-amd64/public /tmp/docker-ctx/public
+          mkdir -p /tmp/docker-ctx/resources /tmp/docker-ctx/database
+          cp -a /tmp/unpack-amd64/resources/views /tmp/docker-ctx/resources/views
+          cp -a /tmp/unpack-amd64/sql /tmp/docker-ctx/database/sql
+          cp Dockerfile /tmp/docker-ctx/Dockerfile
+          ls -la /tmp/docker-ctx /tmp/docker-ctx/amd64 /tmp/docker-ctx/arm64
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@v7
+      - name: Build and push multi-arch image
+        id: push
+        uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.image.context }}
-          file: ${{ matrix.image.context }}/${{ matrix.image.file }}
+          context: /tmp/docker-ctx
+          file: /tmp/docker-ctx/Dockerfile
+          platforms: linux/amd64,linux/arm64
           push: true
-          platforms: ${{ matrix.image.platforms || 'linux/amd64' }}
+          build-args: |
+            APP_VERSION=${{ needs.validate.outputs.version }}
           tags: |
-            ghcr.io/mytheclipse/${{ matrix.image.package }}:${{ needs.release.outputs.version }}
-          # Newline-separated KEY=VALUE, which is what this action parses.
-          # Passing a JSON object is accepted and handed through literally, so
-          # every ARG in the Dockerfile resolves empty and the build still
-          # succeeds — a green run that configured nothing.
-          build-args: ${{ matrix.image.build_args || '' }}
+            ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}
+            ${{ env.IMAGE_NAME }}:latest
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ needs.release.outputs.version }}
-            org.opencontainers.image.title=${{ matrix.image.package }}
-          cache-from: type=gha,scope=${{ matrix.image.package }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.package }}
-
-      # The action reporting success proves layers were uploaded, not that the
-      # registry accepted a manifest under the tag we asked for. Read the tag
-      # back; the digest comparison also catches a concurrent publish silently
-      # overwriting this tag.
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.title=teleuploader
+          cache-from: type=gha,scope=teleuploader-release
+          cache-to: type=gha,mode=max,scope=teleuploader-release
       - name: Verify the published tag resolves
         env:
-          IMAGE: ghcr.io/mytheclipse/${{ matrix.image.package }}:${{ needs.release.outputs.version }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -Eeuo pipefail
           [[ -n "$DIGEST" ]] || { echo "::error::buildx reported no digest"; exit 1; }
@@ -268,22 +277,3 @@ jobs:
             exit 1
           fi
           echo "$IMAGE -> $published"
-
-      # Here rather than in its own job: each matrix leg promotes only its own
-      # image, so one image failing cannot leave another unpromoted, and a
-      # prerelease can never move latest — the suffix is part of the version.
-      - name: Promote latest
-        if: ${{ !contains(needs.release.outputs.version, '-') }}
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-          GHCR_OWNER: ${{ github.repository_owner }}
-        run: |
-          set -Eeuo pipefail
-          if [[ '${{ matrix.image.latest }}' == 'false' ]]; then
-            echo "${{ matrix.image.package }} opts out of the latest tag"
-            exit 0
-          fi
-          docker buildx imagetools create \
-            --tag "ghcr.io/${GHCR_OWNER,,}/${{ matrix.image.package }}:latest" \
-            "ghcr.io/${GHCR_OWNER,,}/${{ matrix.image.package }}:${VERSION}"
-          echo "ghcr.io/${GHCR_OWNER,,}/${{ matrix.image.package }}:latest -> ${VERSION}"

@@ -1,6 +1,8 @@
 name: CI
 
-# Runs on every pull request. The backend is a Rust crate at the repository root and the
+# Unified checks for the Rust backend, PostgreSQL migrations, and Inertia frontend.
+# Runs on pull requests and pushes to main.
+
 # dashboard is its Inertia pages under resources/js, built by Vite from the same root
 # package.json, so the two are gated separately and neither installs the other's toolchain.
 #
@@ -11,6 +13,8 @@ name: CI
 # tests that exercise them would skip — and a skip in a gate reads as green.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -23,10 +27,11 @@ permissions:
 env:
   # One DSN for the whole workflow. The service below provisions exactly this database.
   DATABASE_URL: postgresql://filedrop:filedrop@127.0.0.1:5432/filedrop_test
+  CARGO_TERM_COLOR: always
 
 jobs:
   rust:
-    name: Rust (fmt, clippy, tests)
+    name: Rust (fmt, clippy, tests, migrations)
     runs-on: ubuntu-latest
 
     services:
@@ -71,13 +76,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      # The binary itself, so a change that only breaks the `main` entry point — the
-      # migrate/help/version dispatch — cannot pass on a lib-only build.
-      - name: Build
-        run: cargo build --release --locked
-
       - name: Tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
 
       # Applies the shipped SQL to a real database, in the order the deploy uses. This is
       # the only check that runs the migration journal end to end, and the deploy depends on
@@ -108,8 +108,8 @@ jobs:
              WHERE table_name='files' AND column_name='public_id'")
           [ "$width" = "512" ] || { echo "files.public_id must be varchar(512), got '$width'"; exit 1; }
 
-  web:
-    name: Dashboard (typecheck, lint, tests, build)
+  frontend:
+    name: Frontend (typecheck, tests, build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -129,6 +129,8 @@ jobs:
         run: npm ci
 
       - name: Typecheck
+        # No ESLint/Biome is configured in this repo (removed with the nested web/
+        # package); tsc --noEmit is the frontend static-analysis gate.
         run: npm run types:check
 
       # The frontend tests run under bun, which `npm test` invokes.
